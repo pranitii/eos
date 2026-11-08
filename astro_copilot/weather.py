@@ -1,11 +1,25 @@
-"""Geocoding + cloud-cover forecasts from Open-Meteo (free, no API key needed)."""
-from datetime import date, datetime, time, timedelta
+"""Geocoding + cloud-cover forecasts from Open-Meteo (free, no API key needed),
+plus live air-quality readings from WAQI (free token, optional)."""
+import math
+import os
+from datetime import date, datetime, time, timedelta, timezone
 
 import requests
 
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 AIR_QUALITY_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
+WAQI_URL = "https://api.waqi.info/feed/geo:{lat};{lon}/"
+
+# Only trust a live station if it's close by and its reading is recent.
+MAX_STATION_KM = 50
+MAX_READING_AGE_HOURS = 3
+
+# Ground-level smoke (PM2.5, µg/m³) -> roughly how much haze that means overhead.
+# In North India's winter smog, AOD is about PM2.5 / 120 (a rough rule of thumb).
+# So PM2.5 100 counts like AOD 0.8 ("very hazy"), and a Diwali-night 300 like 2.5 ("smoky").
+PM25_PER_AOD = 120
+MAX_EFFECTIVE_AOD = 3.0
 
 # Aerosol optical depth (AOD) = how much smoke, dust and haze the light passes through.
 # Below each number, the sky gets that label. Above 1.0 it's "smoky".
@@ -108,6 +122,96 @@ def haze_rating(aod: float) -> str:
         if aod < limit:
             return label
     return "smoky"
+
+
+def live_air_quality(lat: float, lon: float) -> dict | None:
+    """The latest measured PM2.5 from the nearest air-quality station (via WAQI).
+
+    Forecasts can't know about sudden smoke like Diwali fireworks, but a station
+    measures what's really in the air right now. In India, WAQI's stations come
+    from CPCB (the Central Pollution Control Board).
+    Returns None without a WAQI_TOKEN in .env, if the station is too far away or
+    its reading is old, or if anything fails: then the forecast is used instead.
+    """
+    token = os.getenv("WAQI_TOKEN")
+    if not token:
+        return None
+    try:
+        resp = requests.get(WAQI_URL.format(lat=lat, lon=lon), params={"token": token}, timeout=10)
+        resp.raise_for_status()
+        body = resp.json()
+        if body.get("status") != "ok":
+            return None
+        data = body["data"]
+        pm25_aqi = data["iaqi"]["pm25"]["v"]
+        station_lat, station_lon = data["city"]["geo"]
+        measured_at = datetime.fromisoformat(data["time"]["iso"])
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        return None
+
+    distance = _distance_km(lat, lon, float(station_lat), float(station_lon))
+    age_hours = (datetime.now(timezone.utc) - measured_at).total_seconds() / 3600
+    if distance > MAX_STATION_KM or age_hours > MAX_READING_AGE_HOURS:
+        return None
+    credits = [a["name"] for a in data.get("attributions", []) if a.get("name")]
+    return {
+        "pm2_5": pm25_from_us_aqi(float(pm25_aqi)),
+        "aqi": data.get("aqi"),
+        "station": data["city"]["name"],
+        "distance_km": round(distance),
+        "measured_at": measured_at.strftime("%H:%M"),
+        "credit": "World Air Quality Index Project" + (f" / {credits[0]}" if credits else ""),
+        "url": data["city"].get("url", "https://aqicn.org"),
+    }
+
+
+# WAQI reports PM2.5 as a US AQI score (0-500), not in µg/m³. These are the US EPA
+# breakpoints (the long-standing ones WAQI's scale uses), to convert the score back.
+_PM25_BREAKPOINTS = [  # (AQI low, AQI high, µg/m³ low, µg/m³ high)
+    (0, 50, 0.0, 12.0), (51, 100, 12.1, 35.4), (101, 150, 35.5, 55.4),
+    (151, 200, 55.5, 150.4), (201, 300, 150.5, 250.4), (301, 400, 250.5, 350.4),
+    (401, 500, 350.5, 500.4),
+]
+
+
+def pm25_from_us_aqi(aqi: float) -> float:
+    """US AQI score for PM2.5 -> PM2.5 in µg/m³ (e.g. 157 -> about 67)."""
+    for aqi_lo, aqi_hi, pm_lo, pm_hi in _PM25_BREAKPOINTS:
+        if aqi <= aqi_hi:
+            aqi = max(aqi, aqi_lo)
+            return round(pm_lo + (aqi - aqi_lo) * (pm_hi - pm_lo) / (aqi_hi - aqi_lo))
+    return 500.0  # off the scale
+
+
+def combine_haze(forecast: dict | None, live: dict | None) -> dict | None:
+    """One haze verdict from the forecast (AOD, PM2.5) and a live reading (PM2.5).
+
+    Smoke can sit low near the ground (cold, still Diwali nights) where AOD barely
+    shows it, so we also turn ground-level PM2.5 into an equivalent AOD and use
+    whichever is worse. A live station reading beats the forecast's PM2.5.
+    """
+    aod = (forecast or {}).get("aerosol_optical_depth")
+    pm25 = live["pm2_5"] if live else (forecast or {}).get("pm2_5")
+    if aod is None and pm25 is None:
+        return None
+    effective = max(aod or 0.0, (pm25 or 0.0) / PM25_PER_AOD)
+    effective = round(min(effective, MAX_EFFECTIVE_AOD), 2)
+    return {
+        "aerosol_optical_depth": aod,
+        "pm2_5": pm25,
+        "effective_aod": effective,
+        "rating": haze_rating(effective),
+        "measured": live is not None,  # True = a real station reading, not a forecast
+        "live": live,
+    }
+
+
+def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Straight-line distance over the Earth's surface (the haversine formula)."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 6371 * 2 * math.asin(math.sqrt(a))
 
 
 def _night_average(hourly: dict, key: str, night: date, digits: int) -> float | None:

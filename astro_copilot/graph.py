@@ -19,8 +19,9 @@ Any problem along the way goes to report_error instead.
 """
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal, TypedDict
+from zoneinfo import ZoneInfo
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import InMemorySaver
@@ -34,7 +35,8 @@ from . import knowledge
 from .darkness import NAKED_EYE_LIMIT, sky_darkness
 from .llm import get_llm
 from .visibility import compute_night
-from .weather import geocode, night_cloud_cover, night_haze, timezone_at
+from .weather import (combine_haze, geocode, live_air_quality, night_cloud_cover, night_haze,
+                      timezone_at)
 
 CLEAR_THRESHOLD = 40.0  # max average cloud cover (%) we accept
 MAX_NIGHTS = 3          # how many nights to try before giving up
@@ -191,8 +193,18 @@ def check_weather(state: PlannerState) -> dict:
     cover = night_cloud_cover(loc["lat"], loc["lon"], loc["timezone"], night)
     # Smoke and haze don't make us skip the night (crop-burning smoke can last
     # for weeks), but they change what's worth looking at.
-    haze = night_haze(loc["lat"], loc["lon"], loc["timezone"], night)
-    return {"cloud_cover": cover, "haze": haze, "nights_tried": state.get("nights_tried", 0) + 1}
+    forecast = night_haze(loc["lat"], loc["lon"], loc["timezone"], night)
+    # A live station reading only tells us about the air right now, so we use it
+    # for tonight only. (It catches things forecasts miss, like Diwali fireworks.)
+    live = live_air_quality(loc["lat"], loc["lon"]) if _is_tonight(night, loc["timezone"]) else None
+    return {"cloud_cover": cover, "haze": combine_haze(forecast, live),
+            "nights_tried": state.get("nights_tried", 0) + 1}
+
+
+def _is_tonight(night: date, tz_name: str) -> bool:
+    """Is `night` the night happening now? (Before 6 am, it's still last night.)"""
+    now = datetime.now(ZoneInfo(tz_name))
+    return night == (now - timedelta(hours=6)).date()
 
 
 def faintest_visible(state: PlannerState) -> float:
@@ -205,15 +217,20 @@ def faintest_visible(state: PlannerState) -> float:
     - Haze: each 1.0 of aerosol optical depth dims starlight by about 1.1
       magnitudes straight overhead, and a typical object (~40° up) shines
       through about 1.5x that much air, so we take away 1.6 per 1.0 of AOD.
+      We use the "effective" AOD, which also counts ground-level smoke (PM2.5).
     """
     limit = LIMITING_MAG[state["equipment"]]
     darkness = state.get("sky_darkness")
     if darkness:
         limit += NAKED_EYE_LIMIT[darkness["bortle"]] - NAKED_EYE_LIMIT[4]
-    haze = state.get("haze")
-    if haze:
-        limit -= 1.6 * haze["aerosol_optical_depth"]
+    limit -= 1.6 * _haze_amount(state)
     return round(limit, 1)
+
+
+def _haze_amount(state: PlannerState) -> float:
+    """Tonight's haze as one number (effective AOD): 0 = crisp, 1+ = very smoky."""
+    haze = state.get("haze") or {}
+    return haze.get("effective_aod") or haze.get("aerosol_optical_depth") or 0.0
 
 
 def next_night(state: PlannerState) -> dict:
@@ -231,8 +248,7 @@ def rank_targets(state: PlannerState) -> dict:
     limit = faintest_visible(state)  # equipment limit, made brighter by haze
     moon = sky.get("moon") or {"illumination": 0, "fraction_of_dark_time_up": 0}
     moon_glare = moon["illumination"] * moon["fraction_of_dark_time_up"]
-    haze = state.get("haze") or {"aerosol_optical_depth": 0}
-    haze_glow = min(haze["aerosol_optical_depth"], 1.0)  # 0 = crisp sky, 1 = very smoky
+    haze_glow = min(_haze_amount(state), 1.0)  # 0 = crisp sky, 1 = very smoky
     bortle = (state.get("sky_darkness") or {}).get("bortle", 4)
     city_glow = max(bortle - 4, 0) / 5  # 0 under a rural sky, 1 in an inner city
 
@@ -325,6 +341,7 @@ def write_plan(state: PlannerState) -> dict:
         "nights_skipped_for_clouds": state["nights_tried"] - 1,
         "average_cloud_cover_percent": state.get("cloud_cover"),
         "haze": state.get("haze"),
+        "poor_night_because_of_smoke": (state.get("haze") or {}).get("rating") in ("very hazy", "smoky"),
         "sky_darkness": state.get("sky_darkness"),
         "faintest_magnitude_visible_tonight": faintest_visible(state),
         "equipment": state["equipment"],
@@ -343,6 +360,11 @@ def write_plan(state: PlannerState) -> dict:
                       "say where to look (direction and altitude), and mention moon or cloud issues. "
                       "If the night was moved because of clouds, say so first. "
                       "If weather is null, say the forecast was unavailable. "
+                      "If poor_night_because_of_smoke is true, start by saying plainly that "
+                      "tonight is a poor night for stargazing because of heavy smoke or smog, "
+                      "that only the brightest targets are worth trying, and that a clearer night "
+                      "will be much better. If haze.measured is true, say the smoke level comes "
+                      "from a live air-quality station (haze.live.station). "
                       "Check the haze rating: if it is hazy, very hazy or smoky, warn about "
                       "smoke or haze early on, say faint galaxies and nebulae will be hard, and "
                       "favor bright star clusters high in the sky. If a target has "

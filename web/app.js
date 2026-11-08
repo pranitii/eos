@@ -412,6 +412,10 @@ function showResult(r) {
     notes.push(`The next ${nights} too cloudy, so this plan is for ` +
       `<strong>${escapeHtml(formatDate(r.night))}</strong>.`);
   }
+  if (r.haze && ["very hazy", "smoky"].includes(r.haze.rating)) {
+    notes.push(`<strong>Heavy smoke tonight</strong>${r.haze.pm2_5 != null ? ` (PM2.5 ${r.haze.pm2_5} µg/m³)` : ""}: ` +
+      `a poor night for stargazing. Only the brightest targets are worth a try.`);
+  }
   if (notes.length) {
     notice.className = "notice info";
     notice.innerHTML = `<span class="icon" aria-hidden="true">ℹ</span><span>${notes.join("<br>")}</span>`;
@@ -420,7 +424,10 @@ function showResult(r) {
 
   renderStats(r);
   renderPlan(r.plan);
-  renderSources(r.notes || []);
+  // Live air-quality readings must credit WAQI and the station's owner (e.g. CPCB)
+  const airSource = r.haze && r.haze.measured
+    ? [{ source: `Air quality: ${r.haze.live.credit}`, url: r.haze.live.url }] : [];
+  renderSources([...(r.notes || []), ...airSource]);
   renderSkyMap(r.targets);
   renderTargets(r.targets, r.target, r.notes || []);
   $("result").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -433,9 +440,7 @@ function renderStats(r) {
     ["Night", formatDate(r.night), r.dark_window ? `Dark ${r.dark_window[0]}–${r.dark_window[1]}` : "Never fully dark"],
     ["Clouds", r.cloud_cover == null ? "Unknown" : `${Math.round(r.cloud_cover)}%`,
       r.cloud_cover == null ? "Forecast unavailable" : "Average, 8 pm–4 am"],
-    ["Haze", r.haze ? capitalize(r.haze.rating) : "Unknown",
-      r.haze ? `Smoke & dust level ${r.haze.aerosol_optical_depth}` +
-               (r.haze.pm2_5 != null ? ` · PM2.5 ${r.haze.pm2_5}` : "") : "Forecast unavailable"],
+    ["Haze", r.haze ? capitalize(r.haze.rating) : "Unknown", hazeDetail(r.haze)],
     ["Sky darkness", r.sky_darkness ? `Bortle ${r.sky_darkness.bortle}` : "Unknown",
       r.sky_darkness ? `${r.sky_darkness.label} · ${darknessSource(r.sky_darkness.source)}`
                      : "Pick it under Sky darkness"],
@@ -448,6 +453,18 @@ function renderStats(r) {
       <div class="v">${escapeHtml(v || "—")}</div>
       <div class="s">${escapeHtml(s)}</div>
     </div>`).join("");
+}
+
+// The small line under the Haze tile: a live station reading, or the forecast.
+function hazeDetail(haze) {
+  if (!haze) return "Forecast unavailable";
+  if (haze.measured) {
+    return `Live: PM2.5 ${haze.pm2_5} µg/m³ at ${haze.live.station} (${haze.live.measured_at})`;
+  }
+  const parts = [];
+  if (haze.aerosol_optical_depth != null) parts.push(`Smoke & dust level ${haze.aerosol_optical_depth}`);
+  if (haze.pm2_5 != null) parts.push(`PM2.5 ${haze.pm2_5}`);
+  return `Forecast: ${parts.join(" · ")}`;
 }
 
 function renderPlan(text) {
