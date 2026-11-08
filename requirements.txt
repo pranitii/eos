@@ -1,0 +1,14 @@
+langgraph
+langchain
+langchain-anthropic   # swap for langchain-openai or langchain-ollama if you prefer
+skyfield
+numpy
+requests
+pydantic
+python-dotenv
+tzdata                # timezone data, needed on Windows
+fastapi               # web server for the website
+uvicorn               # runs the FastAPI server
+langchain-ollama      # local AI models through Ollama (chat + embeddings)
+langchain-chroma      # vector database for RAG
+langchain-text-splitters

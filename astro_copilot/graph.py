@@ -1,0 +1,452 @@
+"""The LangGraph workflow for the observing planner.
+
+Flow (run `python -m astro_copilot.main --graph` for a diagram):
+
+    START --typed question--> parse_request --> locate
+          --website form----------------------> locate
+                                                  |  (may pause: "which Springfield?")
+                                                  v
+                                          check_sky_darkness   (light pollution)
+                                                  v
+    next_night  <--cloudy--  check_weather  (clouds + haze; tries up to 3 nights)
+        |__________________________^    |
+                                        |--still cloudy--> all_cloudy
+                                        |--clear, no object named--> compute_visibility -> rank_targets --.
+                                        |--clear, object named-----> lookup_target ------------------------+
+                                                                                                          v
+                                                                    retrieve_notes (RAG) --> write_plan
+Any problem along the way goes to report_error instead.
+"""
+import json
+import re
+from datetime import date, timedelta
+from typing import Literal, TypedDict
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_stream_writer
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
+from pydantic import BaseModel, Field
+
+from .catalog import find_object
+from . import knowledge
+from .darkness import NAKED_EYE_LIMIT, sky_darkness
+from .llm import get_llm
+from .visibility import compute_night
+from .weather import geocode, night_cloud_cover, night_haze, timezone_at
+
+CLEAR_THRESHOLD = 40.0  # max average cloud cover (%) we accept
+MAX_NIGHTS = 3          # how many nights to try before giving up
+
+# Rough faintest magnitude you can see with each setup under a rural sky (Bortle 4).
+# Light pollution and haze make these numbers smaller (see faintest_visible).
+LIMITING_MAG = {"naked_eye": 6.0, "binoculars": 9.0, "telescope": 11.5}
+DIFFUSE_KINDS = {"galaxy", "nebula", "planetary nebula", "supernova remnant"}
+
+
+# ---------- State: the shared "notebook" every node reads from and writes to ----------
+
+class PlannerState(TypedDict, total=False):
+    query: str
+    user_coords: dict | None   # {"lat": .., "lon": ..} if the user shared their location
+    sky_choice: str            # "auto", or the user's pick: city / suburbs / village / dark
+    sky_darkness: dict | None  # light pollution: bortle, label, sqm, source
+    place: str
+    location: dict
+    night: str            # YYYY-MM-DD
+    equipment: str
+    target: str | None    # a specific object the user asked about, if any
+    target_not_found: str | None  # they asked for this, but it isn't in the catalog
+    cloud_cover: float | None
+    haze: dict | None     # smoke/dust forecast: aerosol_optical_depth, pm2_5, rating
+    nights_tried: int
+    sky: dict
+    targets: list[dict]
+    notes: list[dict]     # RAG: notes looked up for the targets and tonight's conditions
+    notes_status: str     # "ok", "not_built" (run build_knowledge first) or "error"
+    plan: str
+    error: str
+
+
+class ObservingRequest(BaseModel):
+    """Schema the LLM must fill in when reading the user's question."""
+    place: str = Field(default="", description="Only the city or town name, e.g. 'Flagstaff'. "
+                       "No country or region. Empty string if the user names no place.")
+    night: str = Field(description="Date of the observing night, YYYY-MM-DD")
+    equipment: Literal["naked_eye", "binoculars", "telescope"] = Field(
+        description="Use naked_eye if the user doesn't mention equipment")
+    target: str | None = Field(
+        default=None,
+        description="One specific object the user asks about. Write ONLY its catalog ID "
+                    "or name, e.g. 'M45' or 'Pleiades', with no extra words or brackets. "
+                    "Leave it null (empty) when the user asks in general what is visible, "
+                    "e.g. 'what can I see tonight' or 'what is visible from Delhi'. "
+                    "Never invent a placeholder such as 'visible_objects' or 'all'.")
+
+
+# Words a small model sometimes puts in `target` instead of leaving it empty.
+NOT_A_TARGET = {"", "none", "null", "na", "nil", "nothing", "anything", "everything", "all",
+                "objects", "sky", "stars", "tonight", "general", "any", "unknown"}
+
+
+def clean_target(raw: str | None) -> str | None:
+    """Turn fake targets like 'visible_objects', 'None' or 'all' into a real None."""
+    if not raw:
+        return None
+    squashed = re.sub(r"[^a-z0-9]", "", raw.lower())  # 'visible_objects' -> 'visibleobjects'
+    if squashed in NOT_A_TARGET or "visible" in squashed or squashed.startswith("whatcan"):
+        return None
+    return raw.strip()
+
+
+# Words that don't name one particular object, so they don't count as "mentioned".
+VAGUE_WORDS = {"the", "a", "an", "and", "of", "in", "m", "messier", "galaxy", "galaxies",
+               "nebula", "nebulae", "nebulas", "cluster", "clusters", "star", "stars",
+               "planet", "planets", "constellation", "constellations", "bright", "moon"}
+
+
+def target_from_question(target: str | None, question: str) -> str | None:
+    """Keep the AI's target only if the user's question really mentions it.
+
+    Small models sometimes invent one for a general question, e.g. "what can I see
+    tonight?" -> target "Jupiter". We check the AI's answer against the user's own words.
+    """
+    target = clean_target(target)
+    if target is None:
+        return None
+    if find_object(question):          # the question itself names a catalog object
+        return target
+    asked = re.sub(r"[^a-z0-9]", "", question.lower())
+    words = [w for w in re.findall(r"[a-z0-9]+", target.lower()) if w not in VAGUE_WORDS]
+    return target if any(w in asked for w in words) else None
+
+
+# ---------- Nodes: each takes the state and returns the fields it updates ----------
+
+def parse_request(state: PlannerState) -> dict:
+    llm = get_llm(temperature=0).with_structured_output(ObservingRequest)
+    try:
+        req = llm.invoke([
+            SystemMessage(f"Extract observing details. Today is {date.today().isoformat()}. "
+                          "'Tonight' means today's date."),
+            HumanMessage(state["query"]),
+        ])
+    except Exception as exc:
+        return {"error": f"Couldn't understand the request: {exc}"}
+    return {"place": req.place, "night": req.night, "equipment": req.equipment,
+            "target": target_from_question(req.target, state["query"]), "nights_tried": 0}
+
+
+def locate(state: PlannerState) -> dict:
+    if state.get("error"):
+        return {}
+    if state.get("location"):
+        return {}  # the website form already picked an exact place from the suggestions
+
+    # The user shared their location from the browser: use it directly.
+    coords = state.get("user_coords")
+    if coords:
+        tz = timezone_at(coords["lat"], coords["lon"])
+        if tz is None:
+            return {"error": "I couldn't look up the time zone for your location. Try again?"}
+        name = f"Your location ({abs(coords['lat']):.2f}°{'N' if coords['lat'] >= 0 else 'S'}, " \
+               f"{abs(coords['lon']):.2f}°{'E' if coords['lon'] >= 0 else 'W'})"
+        return {"location": {"name": name, "lat": coords["lat"], "lon": coords["lon"],
+                             "timezone": tz, "population": None}}
+
+    if not state.get("place"):
+        return {"error": "Tell me a town or city, or press “Use my location”."}
+    try:
+        matches = geocode(state["place"])
+    except Exception as exc:
+        return {"error": f"Geocoding failed: {exc}"}
+    if not matches:
+        return {"error": f"I couldn't find a place called '{state['place']}'."}
+    if len(matches) == 1:
+        return {"location": matches[0]}
+
+    # Several places share this name: pause the graph and ask the user.
+    # interrupt() stops here and hands the question to main.py. When main.py
+    # resumes the graph, this node runs again from the top, and this time
+    # interrupt() returns the user's answer (the number they picked).
+    choice = interrupt({
+        "question": f"I found several places called '{state['place']}'. Which one?",
+        "options": [m["name"] for m in matches],
+    })
+    return {"location": matches[choice]}
+
+
+def check_sky_darkness(state: PlannerState) -> dict:
+    """How much light pollution there is here (done once, not every night)."""
+    loc = state["location"]
+    darkness = sky_darkness(loc["lat"], loc["lon"], population=loc.get("population"),
+                            choice=state.get("sky_choice") or "auto")
+    return {"sky_darkness": darkness}
+
+
+def check_weather(state: PlannerState) -> dict:
+    loc = state["location"]
+    night = date.fromisoformat(state["night"])
+    cover = night_cloud_cover(loc["lat"], loc["lon"], loc["timezone"], night)
+    # Smoke and haze don't make us skip the night (crop-burning smoke can last
+    # for weeks), but they change what's worth looking at.
+    haze = night_haze(loc["lat"], loc["lon"], loc["timezone"], night)
+    return {"cloud_cover": cover, "haze": haze, "nights_tried": state.get("nights_tried", 0) + 1}
+
+
+def faintest_visible(state: PlannerState) -> float:
+    """The faintest magnitude you can see tonight with your equipment.
+
+    Starts from the equipment's limit under a rural sky, then:
+    - Light pollution: a brighter sky hides fainter stars. We shift the limit by
+      how much the naked-eye limit here differs from a rural sky (Bortle 4 = 6.0).
+      E.g. a city (Bortle 8, naked-eye limit 4.0) takes away 2 magnitudes.
+    - Haze: each 1.0 of aerosol optical depth dims starlight by about 1.1
+      magnitudes straight overhead, and a typical object (~40° up) shines
+      through about 1.5x that much air, so we take away 1.6 per 1.0 of AOD.
+    """
+    limit = LIMITING_MAG[state["equipment"]]
+    darkness = state.get("sky_darkness")
+    if darkness:
+        limit += NAKED_EYE_LIMIT[darkness["bortle"]] - NAKED_EYE_LIMIT[4]
+    haze = state.get("haze")
+    if haze:
+        limit -= 1.6 * haze["aerosol_optical_depth"]
+    return round(limit, 1)
+
+
+def next_night(state: PlannerState) -> dict:
+    return {"night": (date.fromisoformat(state["night"]) + timedelta(days=1)).isoformat()}
+
+
+def compute_visibility(state: PlannerState) -> dict:
+    loc = state["location"]
+    sky = compute_night(loc["lat"], loc["lon"], date.fromisoformat(state["night"]), loc["timezone"])
+    return {"sky": sky}
+
+
+def rank_targets(state: PlannerState) -> dict:
+    sky = state["sky"]
+    limit = faintest_visible(state)  # equipment limit, made brighter by haze
+    moon = sky.get("moon") or {"illumination": 0, "fraction_of_dark_time_up": 0}
+    moon_glare = moon["illumination"] * moon["fraction_of_dark_time_up"]
+    haze = state.get("haze") or {"aerosol_optical_depth": 0}
+    haze_glow = min(haze["aerosol_optical_depth"], 1.0)  # 0 = crisp sky, 1 = very smoky
+    bortle = (state.get("sky_darkness") or {}).get("bortle", 4)
+    city_glow = max(bortle - 4, 0) / 5  # 0 under a rural sky, 1 in an inner city
+
+    scored = []
+    for obj in sky["objects"]:
+        if obj["magnitude"] > limit:
+            continue  # too faint for this equipment (or tonight's haze)
+        score = obj["peak_altitude_deg"] / 90 + (limit - obj["magnitude"]) / max(limit, 1.0)
+        if obj["kind"] in DIFFUSE_KINDS:
+            score -= 0.5 * moon_glare  # moonlight washes out faint fuzzy objects
+            score -= 0.5 * haze_glow   # so does smoke: it scatters city light back down
+            score -= 0.6 * city_glow   # and so does a light-polluted sky
+        scored.append({**obj, "score": round(score, 2)})
+
+    scored.sort(key=lambda o: o["score"], reverse=True)
+    return {"targets": scored[:6]}
+
+
+def lookup_target(state: PlannerState) -> dict:
+    """Used instead of compute_visibility + rank_targets when the user names one object."""
+    obj = find_object(state["target"])
+    loc = state["location"]
+    if obj is None:
+        # Not in our catalog (e.g. the Sombrero Galaxy). Instead of stopping with
+        # an error, say so and fall back to the normal "best tonight" list.
+        sky = compute_night(loc["lat"], loc["lon"], date.fromisoformat(state["night"]),
+                            loc["timezone"])
+        ranked = rank_targets({**state, "sky": sky})["targets"]
+        return {"sky": sky, "targets": ranked, "target_not_found": state["target"]}
+    sky = compute_night(loc["lat"], loc["lon"], date.fromisoformat(state["night"]),
+                        loc["timezone"], objects=[obj])
+    # If the object never gets above MIN_ALT while it's dark, this list is empty
+    limit = faintest_visible(state)
+    targets = [{**t, "too_faint_tonight": t["magnitude"] > limit} for t in sky["objects"]]
+    return {"sky": sky, "targets": targets}
+
+
+EQUIPMENT_WORDS = {"naked_eye": "the naked eye", "binoculars": "binoculars", "telescope": "a telescope"}
+
+
+def retrieve_notes(state: PlannerState) -> dict:
+    """RAG step: look up notes in the knowledge library before writing the plan.
+
+    For each target: how to find it and what it looks like (only notes about
+    that object). Plus general tips that match tonight's conditions, e.g. haze,
+    a city sky or a bright Moon. If the library isn't built yet, the plan is
+    still written, just without the extra notes.
+    """
+    if not knowledge.library_ready():
+        return {"notes": [], "notes_status": "not_built"}
+
+    equipment = EQUIPMENT_WORDS[state["equipment"]]
+    targets = state.get("targets", [])
+    per_target = 3 if len(targets) == 1 else 2  # more detail when there's only one object
+    notes = []
+    try:
+        for t in targets:
+            notes += knowledge.search(
+                f"How to find {t['name']} ({t['id']}) and what it looks like with {equipment}",
+                k=per_target, where={"object_id": t["id"]})
+        notes += knowledge.search(f"Observing tips for {_conditions(state)}, using {equipment}",
+                                  k=2, where={"kind": "tip"})
+    except Exception:  # e.g. the embedding model isn't downloaded, or Ollama isn't running
+        return {"notes": [], "notes_status": "error"}
+
+    unique = list({(n["object_id"], n["topic"], n["text"]): n for n in notes}.values())
+    return {"notes": unique, "notes_status": "ok"}
+
+
+def _conditions(state: PlannerState) -> str:
+    """Tonight's conditions in words, to find matching tips."""
+    words = []
+    haze = state.get("haze") or {}
+    if haze.get("rating") in ("hazy", "very hazy", "smoky"):
+        words.append("hazy, smoky skies")
+    if (state.get("sky_darkness") or {}).get("bortle", 0) >= 6:
+        words.append("a light-polluted city sky")
+    moon = (state.get("sky") or {}).get("moon") or {}
+    if moon.get("illumination", 0) * moon.get("fraction_of_dark_time_up", 0) > 0.3:
+        words.append("a bright Moon")
+    return " and ".join(words) or "a beginner seeing faint objects under dark skies"
+
+
+def write_plan(state: PlannerState) -> dict:
+    # Step 2 of the project: retrieve object descriptions with RAG here
+    # and pass them to the LLM alongside the computed data.
+    facts = {
+        "location": state["location"]["name"],
+        "night": state["night"],
+        "nights_skipped_for_clouds": state["nights_tried"] - 1,
+        "average_cloud_cover_percent": state.get("cloud_cover"),
+        "haze": state.get("haze"),
+        "sky_darkness": state.get("sky_darkness"),
+        "faintest_magnitude_visible_tonight": faintest_visible(state),
+        "equipment": state["equipment"],
+        "user_asked_about": state.get("target"),
+        "asked_object_not_in_catalog": state.get("target_not_found"),
+        "dark_window": state["sky"]["dark_window"],
+        "moon": state["sky"]["moon"],
+        "targets": state["targets"],
+        # RAG: the notes found in the knowledge library
+        "notes": [{"about": n["object_id"] or "general tip", "topic": n["topic"], "text": n["text"]}
+                  for n in state.get("notes", [])],
+    }
+    messages = [
+        SystemMessage("You are a friendly observing guide. Write a concise observing plan "
+                      "using ONLY the data provided. Order targets by the best time to view them, "
+                      "say where to look (direction and altitude), and mention moon or cloud issues. "
+                      "If the night was moved because of clouds, say so first. "
+                      "If weather is null, say the forecast was unavailable. "
+                      "Check the haze rating: if it is hazy, very hazy or smoky, warn about "
+                      "smoke or haze early on, say faint galaxies and nebulae will be hard, and "
+                      "favor bright star clusters high in the sky. If a target has "
+                      "too_faint_tonight true, say the haze or light pollution makes it too faint "
+                      "to see tonight. "
+                      "Check sky_darkness (Bortle scale, 1 = pristine, 9 = inner city): if bortle "
+                      "is 6 or more, mention the light pollution and that faint galaxies and nebulae "
+                      "need a darker site outside town; if sky_darkness is null, don't mention it. "
+                      "If asked_object_not_in_catalog is set, say first that this object isn't "
+                      "in the catalog yet, then give a plan for the targets listed. "
+                      "Otherwise, if user_asked_about is set, focus on that object; if targets "
+                      "is empty, explain it isn't well placed that night. "
+                      "Use `notes` (from a reference library) to say how to find each target and "
+                      "what it will look like with the user's equipment, and include a short tip "
+                      "for tonight's conditions if one fits. Only state facts that appear in the "
+                      "data or the notes; don't add others from memory."),
+        HumanMessage(json.dumps(facts, indent=2)),
+    ]
+
+    # Stream the answer: each piece of text is sent out as soon as the AI writes
+    # it (the website shows it live), and we also collect it for the final plan.
+    # When nobody is listening for these pieces, `send` simply does nothing.
+    send = get_stream_writer()
+    parts = []
+    for chunk in get_llm().stream(messages):
+        text = _chunk_text(chunk)
+        if text:
+            parts.append(text)
+            send({"plan_chunk": text})
+    return {"plan": "".join(parts)}
+
+
+def _chunk_text(chunk) -> str:
+    """The text inside one streamed piece. Most models send a string; some send
+    a list of blocks like [{"type": "text", "text": "..."}]."""
+    if isinstance(chunk.content, str):
+        return chunk.content
+    return "".join(b.get("text", "") for b in chunk.content if isinstance(b, dict))
+
+
+def all_cloudy(state: PlannerState) -> dict:
+    return {"plan": f"Sorry, the forecast for {state['location']['name']} looks cloudy for the "
+                    f"next {MAX_NIGHTS} nights. Try again in a few days!"}
+
+
+def report_error(state: PlannerState) -> dict:
+    return {"plan": state["error"]}
+
+
+# ---------- Routing: functions that decide which edge to follow ----------
+
+def route_start(state: PlannerState) -> str:
+    """The website form sends night and equipment already filled in, so the AI
+    doesn't need to read a question. A typed question goes through parse_request."""
+    return "locate" if state.get("equipment") else "parse_request"
+
+
+def route_after_locate(state: PlannerState) -> str:
+    return "report_error" if state.get("error") else "check_sky_darkness"
+
+
+def route_after_weather(state: PlannerState) -> str:
+    cover = state.get("cloud_cover")
+    if cover is None or cover <= CLEAR_THRESHOLD:
+        # clear, or unknown (plan anyway and say so)
+        return "lookup_target" if state.get("target") else "compute_visibility"
+    if state["nights_tried"] < MAX_NIGHTS:
+        return "next_night"
+    return "all_cloudy"
+
+
+def route_after_lookup(state: PlannerState) -> str:
+    return "report_error" if state.get("error") else "retrieve_notes"
+
+
+# ---------- Wiring it all together ----------
+
+def build_graph():
+    g = StateGraph(PlannerState)
+    for name, fn in [
+        ("parse_request", parse_request), ("locate", locate),
+        ("check_sky_darkness", check_sky_darkness),
+        ("check_weather", check_weather), ("next_night", next_night),
+        ("compute_visibility", compute_visibility), ("rank_targets", rank_targets),
+        ("lookup_target", lookup_target),
+        ("retrieve_notes", retrieve_notes),
+        ("write_plan", write_plan), ("all_cloudy", all_cloudy),
+        ("report_error", report_error),
+    ]:
+        g.add_node(name, fn)
+
+    g.add_conditional_edges(START, route_start, ["parse_request", "locate"])
+    g.add_edge("parse_request", "locate")
+    g.add_conditional_edges("locate", route_after_locate, ["report_error", "check_sky_darkness"])
+    g.add_edge("check_sky_darkness", "check_weather")
+    g.add_conditional_edges("check_weather", route_after_weather,
+                            ["compute_visibility", "lookup_target", "next_night", "all_cloudy"])
+    g.add_conditional_edges("lookup_target", route_after_lookup, ["report_error", "retrieve_notes"])
+    g.add_edge("next_night", "check_weather")  # the loop
+    g.add_edge("compute_visibility", "rank_targets")
+    g.add_edge("rank_targets", "retrieve_notes")
+    g.add_edge("retrieve_notes", "write_plan")  # RAG: look things up, then write
+    for terminal in ("write_plan", "all_cloudy", "report_error"):
+        g.add_edge(terminal, END)
+    # The checkpointer saves the notebook while the graph is paused,
+    # so it can carry on from the same spot after the user answers.
+    return g.compile(checkpointer=InMemorySaver())

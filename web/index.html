@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Night Sky Copilot</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <!-- Top banner -->
+  <header class="hero">
+    <div class="hero-inner">
+      <p class="eyebrow">Observing planner</p>
+      <h1>Night Sky Copilot</h1>
+      <p class="lede">Ask what's worth seeing. You get real sky positions, a live cloud forecast,
+        and a plan that fits your equipment.</p>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <!-- 1. Plan your night: a form, or a question in your own words -->
+    <form id="ask" class="card ask" autocomplete="off" novalidate>
+      <div class="tabs" role="tablist" aria-label="How to plan">
+        <button type="button" role="tab" id="tab-form" class="tab" aria-selected="true" aria-controls="panel-form">Plan with the form</button>
+        <button type="button" role="tab" id="tab-ask" class="tab" aria-selected="false" aria-controls="panel-ask">Ask in your own words</button>
+      </div>
+
+      <!-- Form: no AI needed to understand it, so it's faster and can't be misread -->
+      <div id="panel-form" role="tabpanel" aria-labelledby="tab-form" class="panel">
+        <div class="fields">
+          <div class="field field-wide">
+            <label for="place" class="label">Place</label>
+            <div class="place-row">
+              <div class="combo">
+                <input id="place" type="text" placeholder="Start typing a town or city…"
+                       role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="place-list">
+                <ul id="place-list" class="suggestions" role="listbox" hidden></ul>
+              </div>
+              <button id="locate-btn" type="button" class="btn-ghost">
+                <span aria-hidden="true">📍</span> <span id="locate-text">Use my location</span>
+              </button>
+            </div>
+            <button id="locate-clear" type="button" class="link" hidden>Stop using my location</button>
+          </div>
+
+          <div class="field">
+            <label for="night" class="label">Night</label>
+            <select id="night"></select>
+          </div>
+
+          <div class="field">
+            <span class="label" id="equipment-label">Equipment</span>
+            <div class="segmented" role="radiogroup" aria-labelledby="equipment-label">
+              <label><input type="radio" name="equipment" value="naked_eye"><span>👁 Eyes</span></label>
+              <label><input type="radio" name="equipment" value="binoculars" checked><span>Binoculars</span></label>
+              <label><input type="radio" name="equipment" value="telescope"><span>🔭 Telescope</span></label>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="target" class="label">Object</label>
+            <select id="target">
+              <option value="">✨ Show me the best targets</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="sky" class="label">Sky darkness</label>
+            <select id="sky">
+              <option value="auto">Detect automatically</option>
+              <option value="city">Big city</option>
+              <option value="suburbs">Suburbs or small town</option>
+              <option value="village">Village or farmland</option>
+              <option value="dark">Dark site, far from towns</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Question: the AI reads it and fills in the same details for you -->
+      <div id="panel-ask" role="tabpanel" aria-labelledby="tab-ask" class="panel" hidden>
+        <label for="query" class="label">Your question</label>
+        <input id="query" type="text" placeholder="What can I see tonight from Flagstaff with binoculars?">
+        <div class="chips" aria-label="Example questions">
+          <button type="button" class="chip" data-q="What can I see tonight from Flagstaff with binoculars?">Flagstaff, binoculars</button>
+          <button type="button" class="chip" data-q="Can I see the Andromeda Galaxy tonight from Denver?">Andromeda from Denver</button>
+          <button type="button" class="chip" data-q="What can I see tonight from Springfield with a telescope?">Springfield, telescope</button>
+          <button type="button" class="chip" data-q="What can I see with my eyes tonight from Sydney?">Sydney, naked eye</button>
+        </div>
+        <p id="ask-location" class="hint" hidden>📍 Using your shared location.
+          <button id="ask-locate-clear" type="button" class="link">Stop using it</button></p>
+        <p class="hint">The AI reads your question first, which takes a little longer.
+          The Sky darkness setting from the form is still used.</p>
+      </div>
+
+      <div class="submit-row">
+        <button id="submit" type="submit" class="btn">Plan my night</button>
+        <p id="form-msg" class="form-msg" role="status" hidden></p>
+      </div>
+    </form>
+
+    <!-- 2. Live progress, one line per graph step -->
+    <section id="progress" class="card" hidden>
+      <h2 id="progress-title">Working on it</h2>
+      <ol id="steps" class="steps" aria-live="polite"></ol>
+      <p id="working" class="working"><span class="spinner" aria-hidden="true"></span><span id="working-text">Thinking…</span></p>
+      <!-- The plan appears here word by word while the AI is writing it -->
+      <div id="live" class="live prose" aria-live="polite" hidden></div>
+    </section>
+
+    <!-- 3. Shown when the graph pauses to ask which place you meant -->
+    <section id="chooser" class="card chooser" hidden>
+      <h2 id="chooser-q">Which place did you mean?</h2>
+      <div class="row">
+        <select id="chooser-select" aria-labelledby="chooser-q"></select>
+        <button id="chooser-go" type="button" class="btn">Continue</button>
+      </div>
+    </section>
+
+    <!-- 4. Results -->
+    <section id="result" hidden>
+      <div id="notice" class="notice" role="status" hidden></div>
+
+      <div id="details">
+        <div id="stats" class="stats"></div>
+
+        <div class="split">
+          <article class="card">
+            <h2>Your plan</h2>
+            <div id="plan" class="prose"></div>
+            <!-- RAG: where the extra facts in the plan came from -->
+            <div id="sources" class="sources" hidden></div>
+          </article>
+
+          <article class="card">
+            <h2>Where to look</h2>
+            <p class="sub">Each target at its highest point, seen from above like a compass.
+              The middle is straight overhead and the edge is the horizon.</p>
+            <div id="skymap" class="skymap"></div>
+            <ol id="skykey" class="skykey"></ol>
+          </article>
+        </div>
+
+        <section class="card">
+          <h2>Targets</h2>
+          <div id="targets" class="targets"></div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    Sky positions computed with Skyfield · Weather and places from Open-Meteo
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

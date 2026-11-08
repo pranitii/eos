@@ -1,0 +1,3 @@
+# Observing from a light-polluted city
+
+From a city or bright suburb, the sky glow hides faint galaxies and nebulae, but bright objects still look good: star clusters such as the Pleiades and the Beehive, bright globular clusters, double stars, the Moon and the planets. Stand in the shadow of a building so streetlights are not shining straight into your eyes. Objects high in the sky are easier because you look through less of the city's glow. For faint galaxies, a drive of even 30 to 60 minutes away from town makes a huge difference. A nebula filter (UHC or OIII) can help with some nebulae, but it does not help with galaxies or star clusters.

@@ -1,0 +1,6 @@
+.env
+__pycache__/
+*.bsp
+.venv/
+knowledge_db/
+HANDOFF.md
