@@ -1,4 +1,4 @@
-// Night Sky Copilot: the code that makes the page work.
+// Eos: the code that makes the page work.
 //
 // 1. You fill in the form (or type a question) and press "Plan my night".
 // 2. We send it to the Python server (POST /api/plan).

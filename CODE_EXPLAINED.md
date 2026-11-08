@@ -1,4 +1,4 @@
-# Night Sky Copilot: The Code, Explained
+# Eos: The Code, Explained
 
 This guide walks through every file in the project, a few lines at a time.
 

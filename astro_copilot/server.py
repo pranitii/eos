@@ -1,4 +1,4 @@
-"""Web server for Night Sky Copilot.
+"""Web server for Eos.
 
 Run from the project folder (the one that contains the `web` folder):
     python -m astro_copilot.server
@@ -52,7 +52,7 @@ STEP_LABELS = {
     "report_error": "Hit a problem",
 }
 
-app = FastAPI(title="Night Sky Copilot")
+app = FastAPI(title="Eos")
 planner = build_graph()  # built once, shared by every request
 
 
@@ -219,7 +219,7 @@ app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
 
 def main() -> None:
-    print("Night Sky Copilot is running at http://127.0.0.1:8000  (press Ctrl+C to stop)")
+    print("Eos is running at http://127.0.0.1:8000  (press Ctrl+C to stop)")
     uvicorn.run(app, host="127.0.0.1", port=8000)
 
 

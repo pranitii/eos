@@ -1,4 +1,6 @@
-# Night Sky Copilot — Part A: Observing Planner
+# Eos — Part A: Observing Planner
+
+*Plan your night under the stars, from dusk until dawn.* Named after Eos, the Greek goddess of dawn.
 
 Ask a question like *"What can I see tonight from Flagstaff with binoculars?"* and get an observing plan based on real sky positions and a live cloud forecast.
 

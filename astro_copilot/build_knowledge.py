@@ -29,8 +29,8 @@ from .knowledge import COLLECTION, DB_DIR, KNOWLEDGE_DIR, get_embeddings, librar
 WIKI_DIR = KNOWLEDGE_DIR / "wikipedia"
 WIKI_SUMMARY_URL = "https://en.wikipedia.org/api/rest_v1/page/summary/{title}"
 # Wikipedia asks automated tools to say who they are
-HEADERS = {"User-Agent": "NightSkyCopilot/0.1 (personal learning project)"}
-NOTES_SOURCE = "Night Sky Copilot observing notes"
+HEADERS = {"User-Agent": "Eos-stargazing/0.1 (personal learning project)"}
+NOTES_SOURCE = "Eos observing notes"
 
 
 # ---------- 1. Load our own notes ----------
