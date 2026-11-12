@@ -31,8 +31,9 @@ from langgraph.types import Command  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
 from .catalog import CATALOG  # noqa: E402
+from .coords import parse_coordinates  # noqa: E402
 from .graph import build_graph  # noqa: E402
-from .weather import geocode  # noqa: E402
+from .weather import geocode, timezone_at  # noqa: E402
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"  # where index.html lives
 
@@ -194,8 +195,19 @@ def _problem(message: str):
 
 
 @app.get("/api/places")
-def places(q: str = Query(min_length=2, max_length=80)):
-    """Place suggestions while the user types, e.g. q=Spri -> Springfield, Illinois, ..."""
+def places(q: str = Query(min_length=2, max_length=2000)):  # Google Maps links are long
+    """Place suggestions while the user types, e.g. q=Spri -> Springfield, Illinois, ...
+
+    If the text is coordinates (or a Google Maps link), the one suggestion is that
+    exact spot, for places no database has a name for.
+    """
+    spot = parse_coordinates(q)
+    if spot:
+        tz = timezone_at(spot.lat, spot.lon)
+        if tz is None:
+            return []  # couldn't reach the weather service for the time zone
+        return [{"name": spot.name(), "lat": spot.lat, "lon": spot.lon,
+                 "timezone": tz, "population": None, "exact_spot": True}]
     try:
         return geocode(q, count=20)  # the list scrolls, so 20 fit comfortably
     except Exception:

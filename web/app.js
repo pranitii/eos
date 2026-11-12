@@ -112,8 +112,9 @@ function showSuggestions(list) {
   const ul = $("place-list");
   ul.innerHTML = list.map((p, i) => `
     <li role="option" id="place-opt-${i}" data-i="${i}" aria-selected="false">
-      <span>${escapeHtml(p.name)}</span>
-      ${p.population ? `<small>${formatPopulation(p.population)}</small>` : ""}
+      <span>${p.exact_spot ? "📍 " : ""}${escapeHtml(p.name)}</span>
+      ${p.exact_spot ? `<small>Exact spot</small>`
+        : p.population ? `<small>${formatPopulation(p.population)}</small>` : ""}
     </li>`).join("");
   ul.hidden = list.length === 0;
   $("place").setAttribute("aria-expanded", String(list.length > 0));

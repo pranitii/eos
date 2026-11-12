@@ -32,6 +32,13 @@ cp .env.example .env             # then add your API key
 On the website you can fill in a form (place suggestions as you type, night, equipment, object)
 or switch to "Ask in your own words". The form skips the AI's question-reading step, so it's faster.
 
+**Finding a place.** Type a town or village. If several share a name, add the district or state
+after a comma: `Manora, Nainital`. For a spot no map database knows (a hilltop, a field, a small
+hamlet), paste its coordinates instead: in Google Maps, right-click the spot and click the numbers
+to copy them (e.g. `29.3617, 79.6850`). You can put a name in front (`Beluwakhan 29.3617, 79.6850`),
+and degrees-minutes-seconds or a full Google Maps link work too. Coordinates also work in a typed
+question: *"What can I see tonight from 29.3617, 79.685?"*
+
 You'll see each node print as it runs. Try a cloudy place to watch the weather loop skip ahead to the next night.
 
 ## Observing notes (RAG)
@@ -77,7 +84,8 @@ darkness yourself, or press "Use my location" to plan for exactly where you are.
 | `knowledge.py` | RAG: searches the notes library (embeddings + Chroma) |
 | `build_knowledge.py` | RAG: builds the library from `knowledge/` and Wikipedia |
 | `darkness.py` | Light pollution: satellite map lookup, Bortle class, population guess |
-| `weather.py` | Open-Meteo geocoding + cloud cover (free, no key) |
+| `weather.py` | Open-Meteo geocoding + cloud cover (free, no key), live air quality (WAQI, optional) |
+| `coords.py` | Reads pasted coordinates and Google Maps links into an exact spot |
 | `llm.py` | Swappable LLM via `init_chat_model` |
 | `graph.py` | The LangGraph state, nodes, routing, and loop |
 | `main.py` | CLI that streams node-by-node progress |

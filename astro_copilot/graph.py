@@ -31,6 +31,7 @@ from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
 from .catalog import find_object
+from .coords import parse_coordinates
 from . import knowledge
 from .darkness import NAKED_EYE_LIMIT, sky_darkness
 from .llm import get_llm
@@ -138,8 +139,14 @@ def parse_request(state: PlannerState) -> dict:
         ])
     except Exception as exc:
         return {"error": f"Couldn't understand the request: {exc}"}
-    return {"place": req.place, "night": req.night, "equipment": req.equipment,
-            "target": target_from_question(req.target, state["query"]), "nights_tried": 0}
+    update = {"place": req.place, "night": req.night, "equipment": req.equipment,
+              "target": target_from_question(req.target, state["query"]), "nights_tried": 0}
+    # Coordinates in the question ("from 29.36, 79.68") are read by code, not the AI,
+    # so the numbers can't get garbled. They beat any place name the AI picked out.
+    spot = parse_coordinates(state["query"])
+    if spot and not state.get("user_coords"):
+        update["user_coords"] = {"lat": spot.lat, "lon": spot.lon, "label": spot.pretty()}
+    return update
 
 
 def locate(state: PlannerState) -> dict:
@@ -148,14 +155,16 @@ def locate(state: PlannerState) -> dict:
     if state.get("location"):
         return {}  # the website form already picked an exact place from the suggestions
 
-    # The user shared their location from the browser: use it directly.
+    # The user shared their location from the browser, or typed coordinates in
+    # their question: use that exact spot directly.
     coords = state.get("user_coords")
     if coords:
         tz = timezone_at(coords["lat"], coords["lon"])
         if tz is None:
-            return {"error": "I couldn't look up the time zone for your location. Try again?"}
-        name = f"Your location ({abs(coords['lat']):.2f}°{'N' if coords['lat'] >= 0 else 'S'}, " \
-               f"{abs(coords['lon']):.2f}°{'E' if coords['lon'] >= 0 else 'W'})"
+            return {"error": "I couldn't look up the time zone for that spot. Try again?"}
+        name = coords.get("label") or \
+            f"Your location ({abs(coords['lat']):.2f}°{'N' if coords['lat'] >= 0 else 'S'}, " \
+            f"{abs(coords['lon']):.2f}°{'E' if coords['lon'] >= 0 else 'W'})"
         return {"location": {"name": name, "lat": coords["lat"], "lon": coords["lon"],
                              "timezone": tz, "population": None}}
 
