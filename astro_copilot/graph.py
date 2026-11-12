@@ -73,8 +73,10 @@ class PlannerState(TypedDict, total=False):
 
 class ObservingRequest(BaseModel):
     """Schema the LLM must fill in when reading the user's question."""
-    place: str = Field(default="", description="Only the city or town name, e.g. 'Flagstaff'. "
-                       "No country or region. Empty string if the user names no place.")
+    place: str = Field(default="", description="The town or village name, e.g. 'Flagstaff'. "
+                       "If the user also names a district, state or country, add it after a "
+                       "comma, e.g. 'Manora, Nainital' or 'Springfield, Illinois'. "
+                       "Empty string if the user names no place.")
     night: str = Field(description="Date of the observing night, YYYY-MM-DD")
     equipment: Literal["naked_eye", "binoculars", "telescope"] = Field(
         description="Use naked_eye if the user doesn't mention equipment")

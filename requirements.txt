@@ -12,3 +12,4 @@ uvicorn               # runs the FastAPI server
 langchain-ollama      # local AI models through Ollama (chat + embeddings)
 langchain-chroma      # vector database for RAG
 langchain-text-splitters
+uuid_utils==0.18.0     # newer builds (0.19+) are blocked by Windows Smart App Control

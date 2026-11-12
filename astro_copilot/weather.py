@@ -2,6 +2,7 @@
 plus live air-quality readings from WAQI (free token, optional)."""
 import math
 import os
+import unicodedata
 from datetime import date, datetime, time, timedelta, timezone
 
 import requests
@@ -31,22 +32,60 @@ def geocode(place: str, count: int = 5) -> list[dict]:
 
     Many places share a name, so we return up to `count` matches (best first)
     and let the user pick. An empty list means nothing was found.
+
+    Add a district, state or country after a comma to narrow it down:
+    'Manora, Nainital' finds the Manora in Nainital district first, instead of
+    the bigger Manoras in Maharashtra. Open-Meteo only searches by name, so we
+    ask it for lots of matches and do the narrowing ourselves.
     """
-    resp = requests.get(GEOCODE_URL, params={"name": place, "count": count}, timeout=10)
+    name, *hints = [part.strip() for part in place.split(",")]
+    hints = [_plain(h) for h in hints if h]
+    if not name:
+        return []
+    # Up to 100 matches in one request (no slower than asking for 8)
+    resp = requests.get(GEOCODE_URL, params={"name": name, "count": 100}, timeout=10)
     resp.raise_for_status()
     results = resp.json().get("results") or []
+    if hints:
+        # Best: matches every hint. Else: any hint. Else: keep them all (the hint
+        # may be spelled differently, e.g. the old state name "Uttaranchal").
+        every = [r for r in results if all(h in _region_text(r) for h in hints)]
+        some = [r for r in results if any(h in _region_text(r) for h in hints)]
+        results = every or some or results
     return [
         {
-            # admin1 is the state/province, e.g. "Illinois", which tells
-            # apart places with the same name in the same country
-            "name": ", ".join(p for p in (r.get("name"), r.get("admin1"), r.get("country")) if p),
+            # admin2 is the district (e.g. "Nainital") and admin1 the state
+            # (e.g. "Uttarakhand"): together they tell apart places that share a name
+            "name": _full_name(r),
             "lat": r["latitude"],
             "lon": r["longitude"],
             "timezone": r.get("timezone", "UTC"),
             "population": r.get("population"),  # used to guess light pollution
         }
-        for r in results
+        for r in results[:count]
     ]
+
+
+def _plain(text: str) -> str:
+    """Lowercase, without accents: 'Mānora' -> 'manora', so typing 'Manora' matches."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).lower().strip()
+
+
+def _region_text(result: dict) -> str:
+    """Everything that says where a match is (district, state, country), for hint matching."""
+    keys = ("admin4", "admin3", "admin2", "admin1", "country", "country_code")
+    return " ".join(_plain(str(result[k])) for k in keys if result.get(k))
+
+
+def _full_name(result: dict) -> str:
+    """'Manora, Nainital, Uttarakhand, India', skipping empty or repeated parts."""
+    parts = []
+    for key in ("name", "admin2", "admin1", "country"):
+        part = result.get(key)
+        if part and part not in parts:
+            parts.append(part)
+    return ", ".join(parts)
 
 
 def timezone_at(lat: float, lon: float) -> str | None:

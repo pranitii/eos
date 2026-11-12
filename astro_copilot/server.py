@@ -197,7 +197,7 @@ def _problem(message: str):
 def places(q: str = Query(min_length=2, max_length=80)):
     """Place suggestions while the user types, e.g. q=Spri -> Springfield, Illinois, ..."""
     try:
-        return geocode(q, count=8)
+        return geocode(q, count=20)  # the list scrolls, so 20 fit comfortably
     except Exception:
         return []  # no internet or the service is down: just show no suggestions
 
