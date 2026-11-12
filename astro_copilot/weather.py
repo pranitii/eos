@@ -47,11 +47,12 @@ def geocode(place: str, count: int = 5) -> list[dict]:
     resp.raise_for_status()
     results = resp.json().get("results") or []
     if hints:
-        # Best: matches every hint. Else: any hint. Else: keep them all (the hint
-        # may be spelled differently, e.g. the old state name "Uttaranchal").
+        # Best: matches every hint. Else: any hint. Else: nothing. Returning the
+        # unfiltered list would quietly swap "Jibhi, Kullu" for a Jibhiāon in
+        # another state; better to say "not found" so OpenStreetMap gets a try.
         every = [r for r in results if all(h in _region_text(r) for h in hints)]
         some = [r for r in results if any(h in _region_text(r) for h in hints)]
-        results = every or some or results
+        results = every or some
     return [
         {
             # admin2 is the district (e.g. "Nainital") and admin1 the state

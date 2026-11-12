@@ -33,7 +33,9 @@ On the website you can fill in a form (place suggestions as you type, night, equ
 or switch to "Ask in your own words". The form skips the AI's question-reading step, so it's faster.
 
 **Finding a place.** Type a town or village. If several share a name, add the district or state
-after a comma: `Manora, Nainital`. For a spot no map database knows (a hilltop, a field, a small
+after a comma: `Manora, Nainital`. If it isn't in the list (Open-Meteo's list misses some villages,
+like Jibhi in Himachal), click **"Search OpenStreetMap"** at the bottom of the suggestions. In a typed
+question, pick **"None of these: search OpenStreetMap"**. For a spot no map database knows (a hilltop, a field, a small
 hamlet), paste its coordinates instead: in Google Maps, right-click the spot and click the numbers
 to copy them (e.g. `29.3617, 79.6850`). You can put a name in front (`Beluwakhan 29.3617, 79.6850`),
 and degrees-minutes-seconds or a full Google Maps link work too. Coordinates also work in a typed
@@ -86,6 +88,7 @@ darkness yourself, or press "Use my location" to plan for exactly where you are.
 | `darkness.py` | Light pollution: satellite map lookup, Bortle class, population guess |
 | `weather.py` | Open-Meteo geocoding + cloud cover (free, no key), live air quality (WAQI, optional) |
 | `coords.py` | Reads pasted coordinates and Google Maps links into an exact spot |
+| `osm.py` | Second place search on OpenStreetMap (on request only, 1 per second, cached) |
 | `llm.py` | Swappable LLM via `init_chat_model` |
 | `graph.py` | The LangGraph state, nodes, routing, and loop |
 | `main.py` | CLI that streams node-by-node progress |

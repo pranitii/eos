@@ -86,14 +86,37 @@ let suggestions = [];
 let activeIndex = -1;
 let lookupTimer = null;
 let lookupCount = 0; // so a slow, older answer can't replace a newer one
+let osmOffer = "";   // the text the "Search OpenStreetMap" line would search for ("" = no such line)
 
 $("place").addEventListener("input", () => {
   selectedPlace = null;
   clearTimeout(lookupTimer);
   const text = $("place").value.trim();
   if (text.length < 2) return showSuggestions([]);
-  lookupTimer = setTimeout(async () => showSuggestions(await findPlaces(text)), 250); // wait for a pause in typing
+  lookupTimer = setTimeout(async () => {
+    const list = await findPlaces(text);
+    // Offer the second search underneath, unless the text was coordinates
+    const offer = text.length >= 3 && !list.some((p) => p.exact_spot) ? text : "";
+    showSuggestions(list, { osmOffer: offer });
+  }, 250); // wait for a pause in typing
 });
+
+// OpenStreetMap search: only when the user asks for it (one of OpenStreetMap's rules)
+async function searchOpenStreetMap(text) {
+  const mine = ++lookupCount;
+  showSuggestions([], { note: `Searching OpenStreetMap for “${text}”…` });
+  let list = [];
+  try {
+    const r = await fetch(`/api/places/osm?q=${encodeURIComponent(text)}`);
+    list = r.ok ? await r.json() : [];
+  } catch { /* shown as "nothing found" below */ }
+  if (mine !== lookupCount) return; // the user typed something else meanwhile
+  showSuggestions(list, {
+    osm: true,
+    note: list.length ? "" : "Not on OpenStreetMap either. Paste its coordinates from Google Maps instead.",
+  });
+  $("place").focus();
+}
 
 async function findPlaces(text) {
   const mine = ++lookupCount;
@@ -106,21 +129,38 @@ async function findPlaces(text) {
   }
 }
 
-function showSuggestions(list) {
+// The list shows: the places, then (maybe) a "Search OpenStreetMap" line you can
+// pick like a place, then (maybe) a grey note or the OpenStreetMap credit.
+function showSuggestions(list, { osmOffer: offer = "", osm = false, note = "" } = {}) {
   suggestions = list;
+  osmOffer = offer;
   activeIndex = -1;
   const ul = $("place-list");
-  ul.innerHTML = list.map((p, i) => `
+  let html = list.map((p, i) => `
     <li role="option" id="place-opt-${i}" data-i="${i}" aria-selected="false">
       <span>${p.exact_spot ? "📍 " : ""}${escapeHtml(p.name)}</span>
       ${p.exact_spot ? `<small>Exact spot</small>`
         : p.population ? `<small>${formatPopulation(p.population)}</small>` : ""}
     </li>`).join("");
-  ul.hidden = list.length === 0;
-  $("place").setAttribute("aria-expanded", String(list.length > 0));
+  if (offer) {
+    const i = list.length;
+    html += `<li role="option" id="place-opt-${i}" data-i="${i}" aria-selected="false" class="search-more">
+      <span>🔎 Not here? Search OpenStreetMap for “${escapeHtml(offer)}”</span></li>`;
+  }
+  if (note) html += `<li class="list-note" aria-disabled="true">${escapeHtml(note)}</li>`;
+  if (osm && list.length) html += `<li class="list-note credit" aria-disabled="true">Places © OpenStreetMap contributors</li>`;
+  ul.innerHTML = html;
+  const open = html !== "";
+  ul.hidden = !open;
+  $("place").setAttribute("aria-expanded", String(open));
+}
+
+function optionCount() {
+  return suggestions.length + (osmOffer ? 1 : 0);
 }
 
 function choosePlace(i) {
+  if (i === suggestions.length && osmOffer) return searchOpenStreetMap(osmOffer);
   selectedPlace = suggestions[i];
   $("place").value = selectedPlace.name;
   showSuggestions([]);
@@ -129,8 +169,9 @@ function choosePlace(i) {
 
 // mousedown (not click) so it fires before the box loses focus and the list closes
 $("place-list").addEventListener("mousedown", (e) => {
-  const li = e.target.closest("li");
-  if (li) { e.preventDefault(); choosePlace(Number(li.dataset.i)); }
+  e.preventDefault(); // keep the box focused, even when clicking a note
+  const li = e.target.closest("li[data-i]");
+  if (li) choosePlace(Number(li.dataset.i));
 });
 
 // Keyboard: arrows move through the list, Enter picks, Escape closes
@@ -138,9 +179,10 @@ $("place").addEventListener("keydown", (e) => {
   if ($("place-list").hidden) return;
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
-    const n = suggestions.length;
+    const n = optionCount();
+    if (n === 0) return;
     activeIndex = (activeIndex + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
-    document.querySelectorAll("#place-list li").forEach((li, i) =>
+    document.querySelectorAll("#place-list li[data-i]").forEach((li, i) =>
       li.setAttribute("aria-selected", String(i === activeIndex)));
     $("place").setAttribute("aria-activedescendant", `place-opt-${activeIndex}`);
   } else if (e.key === "Enter" && activeIndex >= 0) {
@@ -184,10 +226,18 @@ async function formRequest() {
       formMessage("Pick a place, or press “Use my location”.");
       return null;
     }
-    // Typed a place but didn't pick a suggestion: use the best match
-    const found = await findPlaces(text);
+    // Typed a place but didn't pick a suggestion: use the best match.
+    // Pressing "Plan" counts as asking, so OpenStreetMap is the backup here.
+    let found = await findPlaces(text);
+    if (!found.length && text.length >= 3) {
+      try {
+        const r = await fetch(`/api/places/osm?q=${encodeURIComponent(text)}`);
+        found = r.ok ? await r.json() : [];
+      } catch { found = []; }
+    }
     if (!found.length) {
-      formMessage(`I couldn't find a place called “${text}”. Check the spelling?`);
+      formMessage(`I couldn't find a place called “${text}”. Check the spelling, ` +
+        `or paste its coordinates from Google Maps.`);
       return null;
     }
     selectedPlace = found[0];

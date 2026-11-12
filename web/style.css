@@ -165,6 +165,13 @@ input[type="text"]:disabled::placeholder { color: var(--olive-800); opacity: 1; 
 }
 .suggestions li:hover, .suggestions li[aria-selected="true"] { background: var(--olive-100); }
 .suggestions small { color: var(--muted); white-space: nowrap; font-size: .78rem; }
+/* "Search OpenStreetMap" line: an action, so it looks different from the places */
+.suggestions li.search-more { color: var(--olive-700, #4B5320); font-weight: 500;
+  border-top: 1px solid var(--line); border-radius: 0 0 7px 7px; margin-top: .2rem; }
+/* Grey notes ("Searching…", the map credit): not clickable */
+.suggestions li.list-note { cursor: default; color: var(--muted); font-size: .85rem; }
+.suggestions li.list-note:hover { background: none; }
+.suggestions li.credit { font-size: .75rem; justify-content: flex-end; }
 
 .segmented { display: flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; }
 .segmented label { flex: 1; }

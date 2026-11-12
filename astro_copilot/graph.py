@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 
 from .catalog import find_object
 from .coords import parse_coordinates
+from .osm import search_places as osm_search
 from . import knowledge
 from .darkness import NAKED_EYE_LIMIT, sky_darkness
 from .llm import get_llm
@@ -174,8 +175,14 @@ def locate(state: PlannerState) -> dict:
         matches = geocode(state["place"])
     except Exception as exc:
         return {"error": f"Geocoding failed: {exc}"}
+    from_osm = False
     if not matches:
-        return {"error": f"I couldn't find a place called '{state['place']}'."}
+        # Not in Open-Meteo's list: try OpenStreetMap (e.g. Jibhi). The user asked
+        # a question, so this one search is allowed. Repeat runs come from its cache.
+        matches, from_osm = osm_search(state["place"], count=5), True
+    if not matches:
+        return {"error": f"I couldn't find a place called '{state['place']}'. "
+                         "Try adding the district, or paste its coordinates from Google Maps."}
     if len(matches) == 1:
         return {"location": matches[0]}
 
@@ -183,11 +190,28 @@ def locate(state: PlannerState) -> dict:
     # interrupt() stops here and hands the question to main.py. When main.py
     # resumes the graph, this node runs again from the top, and this time
     # interrupt() returns the user's answer (the number they picked).
+    options = [m["name"] for m in matches]
+    if not from_osm:  # the right one may be missing (e.g. Jibhi): offer the second search
+        options.append("None of these: search OpenStreetMap")
     choice = interrupt({
         "question": f"I found several places called '{state['place']}'. Which one?",
-        "options": [m["name"] for m in matches],
+        "options": options,
     })
-    return {"location": matches[choice]}
+    if choice < len(matches):
+        return {"location": matches[choice]}
+
+    more = osm_search(state["place"], count=5)
+    if not more:
+        return {"error": f"OpenStreetMap doesn't know '{state['place']}' either. "
+                         "Paste its coordinates from Google Maps instead."}
+    if len(more) == 1:
+        return {"location": more[0]}
+    # A second pause, for OpenStreetMap's matches (interrupts are matched in order)
+    choice = interrupt({
+        "question": f"OpenStreetMap found these places called '{state['place']}'. Which one?",
+        "options": [m["name"] for m in more],
+    })
+    return {"location": more[choice]}
 
 
 def check_sky_darkness(state: PlannerState) -> dict:

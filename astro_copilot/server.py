@@ -33,6 +33,7 @@ from pydantic import BaseModel  # noqa: E402
 from .catalog import CATALOG  # noqa: E402
 from .coords import parse_coordinates  # noqa: E402
 from .graph import build_graph  # noqa: E402
+from .osm import search_places as osm_search  # noqa: E402
 from .weather import geocode, timezone_at  # noqa: E402
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"  # where index.html lives
@@ -212,6 +213,16 @@ def places(q: str = Query(min_length=2, max_length=2000)):  # Google Maps links 
         return geocode(q, count=20)  # the list scrolls, so 20 fit comfortably
     except Exception:
         return []  # no internet or the service is down: just show no suggestions
+
+
+@app.get("/api/places/osm")
+def places_osm(q: str = Query(min_length=2, max_length=200)):
+    """A second search, on OpenStreetMap, for places Open-Meteo doesn't know (e.g. Jibhi).
+
+    Only called when the user clicks "Search OpenStreetMap", never on every key
+    press: that's one of the rules of OpenStreetMap's free search service.
+    """
+    return osm_search(q)
 
 
 @app.get("/api/catalog")
