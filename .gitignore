@@ -4,3 +4,4 @@ __pycache__/
 .venv/
 knowledge_db/
 HANDOFF.md
+eos_users.db*

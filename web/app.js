@@ -65,7 +65,8 @@ function localISODate(d) {
 
 const GROUPS = { galaxy: "Galaxies", nebula: "Nebulae", "planetary nebula": "Nebulae",
                  "supernova remnant": "Nebulae", "open cluster": "Star clusters",
-                 "globular cluster": "Star clusters" };
+                 "globular cluster": "Star clusters", "star cloud": "Star clusters",
+                 star: "Bright stars", "double star": "Double stars" };
 
 fetch("/api/catalog").then((r) => r.json()).then((objects) => {
   const groups = {};
@@ -77,7 +78,7 @@ fetch("/api/catalog").then((r) => r.json()).then((objects) => {
     }
     groups[name].appendChild(new Option(`${o.name} (${o.id})`, o.id));
   }
-  ["Galaxies", "Nebulae", "Star clusters", "Other"].forEach((g) => groups[g] && $("target").appendChild(groups[g]));
+  ["Bright stars", "Double stars", "Star clusters", "Nebulae", "Galaxies", "Other"].forEach((g) => groups[g] && $("target").appendChild(groups[g]));
 }).catch(() => {}); // if it fails, "best targets" still works
 
 // ---------- Place: suggestions as you type ----------
@@ -86,6 +87,7 @@ let suggestions = [];
 let activeIndex = -1;
 let lookupTimer = null;
 let lookupCount = 0; // so a slow, older answer can't replace a newer one
+let searchFailed = false; // a failed search must not look like "no such place"
 let osmOffer = "";   // the text the "Search OpenStreetMap" line would search for ("" = no such line)
 
 $("place").addEventListener("input", () => {
@@ -97,7 +99,7 @@ $("place").addEventListener("input", () => {
     const list = await findPlaces(text);
     // Offer the second search underneath, unless the text was coordinates
     const offer = text.length >= 3 && !list.some((p) => p.exact_spot) ? text : "";
-    showSuggestions(list, { osmOffer: offer });
+    showSuggestions(list, searchFailed ? { note: SEARCH_FAILED } : { osmOffer: offer });
   }, 250); // wait for a pause in typing
 });
 
@@ -121,13 +123,17 @@ async function searchOpenStreetMap(text) {
 async function findPlaces(text) {
   const mine = ++lookupCount;
   try {
-    const r = await fetch(`/api/places?q=${encodeURIComponent(text)}`);
-    const list = r.ok ? await r.json() : [];
+    const r = await fetch(`/api/find?q=${encodeURIComponent(text)}`);
+    if (!r.ok) throw new Error(r.status);
+    const list = await r.json();
+    searchFailed = false;
     return mine === lookupCount ? list : suggestions; // ignore out-of-date answers
   } catch {
+    searchFailed = true;
     return [];
   }
 }
+const SEARCH_FAILED = "Couldn't search right now. Check your internet and try again.";
 
 // The list shows: the places, then (maybe) a "Search OpenStreetMap" line you can
 // pick like a place, then (maybe) a grey note or the OpenStreetMap credit.
@@ -148,7 +154,7 @@ function showSuggestions(list, { osmOffer: offer = "", osm = false, note = "" } 
       <span>🔎 Not here? Search OpenStreetMap for “${escapeHtml(offer)}”</span></li>`;
   }
   if (note) html += `<li class="list-note" aria-disabled="true">${escapeHtml(note)}</li>`;
-  if (osm && list.length) html += `<li class="list-note credit" aria-disabled="true">Places © OpenStreetMap contributors</li>`;
+  if (list.some((p) => p.source === "osm")) html += `<li class="list-note credit" aria-disabled="true">Places © OpenStreetMap contributors</li>`;
   ul.innerHTML = html;
   const open = html !== "";
   ul.hidden = !open;
@@ -234,6 +240,10 @@ async function formRequest() {
         const r = await fetch(`/api/places/osm?q=${encodeURIComponent(text)}`);
         found = r.ok ? await r.json() : [];
       } catch { found = []; }
+    }
+    if (!found.length && searchFailed) {
+      formMessage(SEARCH_FAILED);
+      return null;
     }
     if (!found.length) {
       formMessage(`I couldn't find a place called “${text}”. Check the spelling, ` +
@@ -325,6 +335,14 @@ $("chooser-go").addEventListener("click", () => {
   addStep(`You picked ${picked}`);
   runPlanner({ thread_id: pausedThread, choice });
   pausedThread = null;
+});
+
+// None of these, or changed your mind: forget the question and go back to typing
+$("chooser-cancel").addEventListener("click", () => {
+  pausedThread = null;
+  $("chooser").hidden = true;
+  $("progress").hidden = true;
+  $(mode === "form" ? "place" : "query").focus();
 });
 
 // ---------- Talking to the server ----------

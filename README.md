@@ -1,5 +1,7 @@
 # Eos — Part A: Observing Planner
 
+> **Just want to run the site?** Follow [SETUP.md](SETUP.md). The home page gives a quick Go / Maybe / Stay in verdict without AI; the AI planner described below is at `/planner`.
+
 *Plan your night under the stars, from dusk until dawn.* Named after Eos, the Greek goddess of dawn.
 
 Ask a question like *"What can I see tonight from Flagstaff with binoculars?"* and get an observing plan based on real sky positions and a live cloud forecast.

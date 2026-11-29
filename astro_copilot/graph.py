@@ -30,14 +30,15 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
-from .catalog import find_object
+from .catalog import SHOWPIECES, find_object, needed_limit
 from .coords import parse_coordinates
 from .osm import search_places as osm_search
+from .places import search as search_places
 from . import knowledge
 from .darkness import NAKED_EYE_LIMIT, sky_darkness
 from .llm import get_llm
 from .visibility import compute_night
-from .weather import (combine_haze, geocode, live_air_quality, night_cloud_cover, night_haze,
+from .weather import (combine_haze, live_air_quality, night_cloud_cover, night_haze,
                       timezone_at)
 
 CLEAR_THRESHOLD = 40.0  # max average cloud cover (%) we accept
@@ -172,7 +173,7 @@ def locate(state: PlannerState) -> dict:
     if not state.get("place"):
         return {"error": "Tell me a town or city, or press “Use my location”."}
     try:
-        matches = geocode(state["place"])
+        matches = search_places(state["place"], 5)
     except Exception as exc:
         return {"error": f"Geocoding failed: {exc}"}
     from_osm = False
@@ -289,13 +290,17 @@ def rank_targets(state: PlannerState) -> dict:
 
     scored = []
     for obj in sky["objects"]:
-        if obj["magnitude"] > limit:
+        if needed_limit(obj["kind"], obj["magnitude"]) > limit:
             continue  # too faint for this equipment (or tonight's haze)
         score = obj["peak_altitude_deg"] / 90 + (limit - obj["magnitude"]) / max(limit, 1.0)
         if obj["kind"] in DIFFUSE_KINDS:
             score -= 0.5 * moon_glare  # moonlight washes out faint fuzzy objects
             score -= 0.5 * haze_glow   # so does smoke: it scatters city light back down
             score -= 0.6 * city_glow   # and so does a light-polluted sky
+        if obj["id"] in SHOWPIECES:
+            score += 0.4
+        if obj["kind"] in ("star", "double star"):
+            score -= 1.0  # easy but plain: only suggested when little else shows
         scored.append({**obj, "score": round(score, 2)})
 
     scored.sort(key=lambda o: o["score"], reverse=True)
@@ -317,7 +322,7 @@ def lookup_target(state: PlannerState) -> dict:
                         loc["timezone"], objects=[obj])
     # If the object never gets above MIN_ALT while it's dark, this list is empty
     limit = faintest_visible(state)
-    targets = [{**t, "too_faint_tonight": t["magnitude"] > limit} for t in sky["objects"]]
+    targets = [{**t, "too_faint_tonight": needed_limit(t["kind"], t["magnitude"]) > limit} for t in sky["objects"]]
     return {"sky": sky, "targets": targets}
 
 

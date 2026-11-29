@@ -55,6 +55,12 @@ def load_notes() -> list[Document]:
 
 # ---------- 2. Wikipedia descriptions ----------
 
+def _wiki_title(obj) -> str:
+    if obj.id.startswith("NGC"):
+        return f"NGC_{obj.id[3:]}"
+    return f"Messier_{obj.id[1:]}" if obj.id[1:].isdigit() else obj.name.replace(" ", "_")
+
+
 def load_wikipedia(refresh: bool = False) -> list[Document]:
     """A short Wikipedia summary for each catalog object, e.g. "Messier 13"."""
     WIKI_DIR.mkdir(exist_ok=True)
@@ -62,7 +68,7 @@ def load_wikipedia(refresh: bool = False) -> list[Document]:
     for obj in CATALOG:
         cache = WIKI_DIR / f"{obj.id}.json"
         if refresh or not cache.exists():
-            summary = _fetch_summary(f"Messier_{obj.id[1:]}")
+            summary = _fetch_summary(_wiki_title(obj))
             if summary:
                 cache.write_text(json.dumps(summary, indent=2), encoding="utf-8")
         if cache.exists():

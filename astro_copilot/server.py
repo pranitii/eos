@@ -18,23 +18,28 @@ import uuid
 from datetime import date
 from pathlib import Path
 from typing import Literal
+from zoneinfo import available_timezones
 
 from dotenv import load_dotenv
 
 load_dotenv()  # read MODEL from .env before the graph is built
 
 import uvicorn  # noqa: E402
-from fastapi import FastAPI, Query  # noqa: E402
+from fastapi import FastAPI, HTTPException, Query  # noqa: E402
 from fastapi.responses import FileResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from langgraph.types import Command  # noqa: E402
-from pydantic import BaseModel  # noqa: E402
+from pydantic import BaseModel, Field  # noqa: E402
 
+from .accounts import router as account_router  # noqa: E402
 from .catalog import CATALOG  # noqa: E402
 from .coords import parse_coordinates  # noqa: E402
+from .google_login import router as google_router  # noqa: E402
 from .graph import build_graph  # noqa: E402
 from .osm import search_places as osm_search  # noqa: E402
-from .weather import geocode, timezone_at  # noqa: E402
+from .tonight import ForecastError, tonight  # noqa: E402
+from .places import search as search_places  # noqa: E402
+from .weather import timezone_at  # noqa: E402
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"  # where index.html lives
 
@@ -210,7 +215,7 @@ def places(q: str = Query(min_length=2, max_length=2000)):  # Google Maps links 
         return [{"name": spot.name(), "lat": spot.lat, "lon": spot.lon,
                  "timezone": tz, "population": None, "exact_spot": True}]
     try:
-        return geocode(q, count=20)  # the list scrolls, so 20 fit comfortably
+        return search_places(q)  # the list scrolls, so 20 fit comfortably
     except Exception:
         return []  # no internet or the service is down: just show no suggestions
 
@@ -232,8 +237,61 @@ def catalog():
             for o in CATALOG]
 
 
+app.include_router(account_router)
+app.include_router(google_router)
+
+
+class TonightRequest(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    timezone: str | None = None
+    population: int | None = None
+    equipment: Literal["naked_eye", "binoculars", "telescope"] = "naked_eye"
+    until: int = Field(default=12, ge=3, le=12)  # hours after 18:00 you can stay out
+
+
+@app.post("/api/tonight")
+def tonight_verdict(req: TonightRequest):
+    """The quick verdict for 7 nights (no AI, so it only takes a few seconds)."""
+    if req.timezone and req.timezone not in available_timezones():
+        raise HTTPException(422, "Unknown time zone")
+    try:
+        return tonight(req.lat, req.lon, req.timezone, req.population, req.equipment, req.until)
+    except ForecastError:
+        raise HTTPException(503, "The weather service can't be reached right now.")
+
+
+@app.get("/api/find")
+def find(q: str = Query(min_length=2, max_length=2000)):
+    """Like /api/places, but a failed search is an error instead of an empty list,
+    so the page can say "try again" rather than "no such place"."""
+    spot = parse_coordinates(q)
+    if spot:
+        return places(q) or _search_down()
+    for attempt in range(2):
+        try:
+            return search_places(q)
+        except Exception:
+            if attempt:
+                _search_down()
+
+
+def _search_down():
+    raise HTTPException(503, "Place search can't be reached right now.")
+
+
 @app.get("/")
-def index():
+def home():
+    return FileResponse(WEB_DIR / "home.html")
+
+
+@app.get("/sw.js")
+def service_worker():
+    return FileResponse(WEB_DIR / "sw.js", media_type="text/javascript")
+
+
+@app.get("/planner")
+def planner_page():
     return FileResponse(WEB_DIR / "index.html")
 
 

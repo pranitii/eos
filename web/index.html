@@ -8,11 +8,14 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/planner-theme.css">
+  <link rel="icon" href="/static/icon.svg">
 </head>
 <body>
   <!-- Top banner -->
   <header class="hero">
     <div class="hero-inner">
+      <a class="home-link" href="/">‹ Back to tonight</a>
       <p class="eyebrow">Observing planner · from dusk until dawn</p>
       <h1>Eos</h1>
       <p class="lede">Ask what's worth seeing. You get real sky positions, a live cloud forecast,
@@ -84,12 +87,12 @@
       <!-- Question: the AI reads it and fills in the same details for you -->
       <div id="panel-ask" role="tabpanel" aria-labelledby="tab-ask" class="panel" hidden>
         <label for="query" class="label">Your question</label>
-        <input id="query" type="text" placeholder="What can I see tonight from Flagstaff with binoculars?">
+        <input id="query" type="text" placeholder="What can I see tonight from Patiala with binoculars?">
         <div class="chips" aria-label="Example questions">
-          <button type="button" class="chip" data-q="What can I see tonight from Flagstaff with binoculars?">Flagstaff, binoculars</button>
-          <button type="button" class="chip" data-q="Can I see the Andromeda Galaxy tonight from Denver?">Andromeda from Denver</button>
-          <button type="button" class="chip" data-q="What can I see tonight from Springfield with a telescope?">Springfield, telescope</button>
-          <button type="button" class="chip" data-q="What can I see with my eyes tonight from Sydney?">Sydney, naked eye</button>
+          <button type="button" class="chip" data-q="What can I see tonight from Patiala with binoculars?">Patiala, binoculars</button>
+          <button type="button" class="chip" data-q="Can I see the Andromeda Galaxy tonight from Jibhi?">Andromeda from Jibhi</button>
+          <button type="button" class="chip" data-q="What can I see tonight from Dehradun with a telescope?">Dehradun, telescope</button>
+          <button type="button" class="chip" data-q="What can I see with my eyes tonight from Nainital?">Nainital, naked eye</button>
         </div>
         <p id="ask-location" class="hint" hidden>📍 Using your shared location.
           <button id="ask-locate-clear" type="button" class="link">Stop using it</button></p>
@@ -118,6 +121,7 @@
       <div class="row">
         <select id="chooser-select" aria-labelledby="chooser-q"></select>
         <button id="chooser-go" type="button" class="btn">Continue</button>
+        <button id="chooser-cancel" type="button" class="btn-ghost">Cancel</button>
       </div>
     </section>
 
@@ -159,5 +163,19 @@
   </footer>
 
   <script src="/static/app.js"></script>
+  <script>
+    // Same red night mode as the home screen
+    (() => {
+      let mode = "auto";
+      try { mode = JSON.parse(localStorage.getItem("eos") || "{}").night || "auto"; } catch { /* keep auto */ }
+      const paint = () => {
+        const h = new Date().getHours();
+        document.documentElement.classList.toggle("night", mode === "auto" ? h >= 19 || h < 6 : mode === "on");
+      };
+      paint();
+      setInterval(paint, 60000);
+    })();
+  </script>
+  <script src="/static/cosmos.js"></script>
 </body>
 </html>

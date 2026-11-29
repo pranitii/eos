@@ -53,6 +53,10 @@ def geocode(place: str, count: int = 5) -> list[dict]:
         every = [r for r in results if all(h in _region_text(r) for h in hints)]
         some = [r for r in results if any(h in _region_text(r) for h in hints)]
         results = every or some
+    return _as_places(results[:count])
+
+
+def _as_places(results: list[dict]) -> list[dict]:
     return [
         {
             # admin2 is the district (e.g. "Nainital") and admin1 the state
@@ -63,7 +67,7 @@ def geocode(place: str, count: int = 5) -> list[dict]:
             "timezone": r.get("timezone", "UTC"),
             "population": r.get("population"),  # used to guess light pollution
         }
-        for r in results[:count]
+        for r in results
     ]
 
 
