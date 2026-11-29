@@ -32,7 +32,7 @@ def reachable(url: str, **kwargs):
 def main() -> None:
     print("\nBasics")
     report(sys.version_info >= (3, 11), "Python 3.11 or newer", "Install it from python.org")
-    report(os.path.exists(".env"), ".env file", "Copy-Item .env.example .env")
+    report(os.path.exists(".env"), ".env file", "Copy .env.example to .env (see SETUP.md)")
     forecast = reachable("https://api.open-meteo.com/v1/forecast",
                          params={"latitude": 30.3, "longitude": 76.4, "hourly": "cloud_cover"})
     report(bool(forecast is not None and forecast.ok), "Internet and weather service", "Check your connection")
