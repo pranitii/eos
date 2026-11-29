@@ -37,7 +37,7 @@ from .places import search as search_places
 from . import knowledge
 from .darkness import NAKED_EYE_LIMIT, sky_darkness
 from .llm import get_llm
-from .visibility import compute_night
+from .visibility import PLANETS, compute_night
 from .weather import (combine_haze, live_air_quality, night_cloud_cover, night_haze,
                       timezone_at)
 
@@ -140,15 +140,23 @@ def parse_request(state: PlannerState) -> dict:
             HumanMessage(state["query"]),
         ])
     except Exception as exc:
-        return {"error": f"Couldn't understand the request: {exc}"}
+        print("AI couldn't read the question:", type(exc).__name__, str(exc)[:200])
+        return {"error": "The AI that reads questions isn't available right now. Use “Plan with the form” "
+                         "instead (it works without AI), or run `python -m astro_copilot.check` to see what's missing."}
+    wanted = _planet_in(state["query"])
     update = {"place": req.place, "night": req.night, "equipment": req.equipment,
-              "target": target_from_question(req.target, state["query"]), "nights_tried": 0}
+              "target": wanted or target_from_question(req.target, state["query"]), "nights_tried": 0}
     # Coordinates in the question ("from 29.36, 79.68") are read by code, not the AI,
     # so the numbers can't get garbled. They beat any place name the AI picked out.
     spot = parse_coordinates(state["query"])
     if spot and not state.get("user_coords"):
         update["user_coords"] = {"lat": spot.lat, "lon": spot.lon, "label": spot.pretty()}
     return update
+
+
+def _planet_in(text: str) -> str | None:
+    """'Can I see Saturn tonight?' -> 'Saturn'. "Full Moon"-style mentions count too."""
+    return next((name for _, name, *_ in PLANETS if re.search(rf"\b{name}\b", text or "", re.I)), None)
 
 
 def locate(state: PlannerState) -> dict:
@@ -297,6 +305,8 @@ def rank_targets(state: PlannerState) -> dict:
             score -= 0.5 * moon_glare  # moonlight washes out faint fuzzy objects
             score -= 0.5 * haze_glow   # so does smoke: it scatters city light back down
             score -= 0.6 * city_glow   # and so does a light-polluted sky
+        if obj["kind"] in ("moon", "planet"):
+            score = min(score, 2.0) + 0.2  # easy to find, but they mustn't crowd everything out
         if obj["id"] in SHOWPIECES:
             score += 0.4
         if obj["kind"] in ("star", "double star"):
@@ -304,13 +314,19 @@ def rank_targets(state: PlannerState) -> dict:
         scored.append({**obj, "score": round(score, 2)})
 
     scored.sort(key=lambda o: o["score"], reverse=True)
-    return {"targets": scored[:6]}
+    solar = [o for o in scored if o["kind"] in ("moon", "planet")][:3]  # leave room for the stars
+    return {"targets": [o for o in scored if o["kind"] not in ("moon", "planet") or o in solar][:6]}
 
 
 def lookup_target(state: PlannerState) -> dict:
     """Used instead of compute_visibility + rank_targets when the user names one object."""
     obj = find_object(state["target"])
     loc = state["location"]
+    planet = [p for p in PLANETS if p[1].lower() == state["target"].strip().lower()]
+    if planet:
+        sky = compute_night(loc["lat"], loc["lon"], date.fromisoformat(state["night"]), loc["timezone"],
+                            objects=[], planets=planet)
+        return {"sky": sky, "targets": sky["objects"]}
     if obj is None:
         # Not in our catalog (e.g. the Sombrero Galaxy). Instead of stopping with
         # an error, say so and fall back to the normal "best tonight" list.
@@ -342,7 +358,7 @@ def retrieve_notes(state: PlannerState) -> dict:
 
     equipment = EQUIPMENT_WORDS[state["equipment"]]
     targets = state.get("targets", [])
-    per_target = 3 if len(targets) == 1 else 2  # more detail when there's only one object
+    per_target = 3 if len(targets) == 1 else 1  # more detail when there's only one object
     notes = []
     try:
         for t in targets:
@@ -372,69 +388,92 @@ def _conditions(state: PlannerState) -> str:
     return " and ".join(words) or "a beginner seeing faint objects under dark skies"
 
 
-def write_plan(state: PlannerState) -> dict:
-    # Step 2 of the project: retrieve object descriptions with RAG here
-    # and pass them to the LLM alongside the computed data.
-    facts = {
-        "location": state["location"]["name"],
-        "night": state["night"],
-        "nights_skipped_for_clouds": state["nights_tried"] - 1,
-        "average_cloud_cover_percent": state.get("cloud_cover"),
-        "haze": state.get("haze"),
-        "poor_night_because_of_smoke": (state.get("haze") or {}).get("rating") in ("very hazy", "smoky"),
-        "sky_darkness": state.get("sky_darkness"),
-        "faintest_magnitude_visible_tonight": faintest_visible(state),
-        "equipment": state["equipment"],
-        "user_asked_about": state.get("target"),
-        "asked_object_not_in_catalog": state.get("target_not_found"),
-        "dark_window": state["sky"]["dark_window"],
-        "moon": state["sky"]["moon"],
-        "targets": state["targets"],
-        # RAG: the notes found in the knowledge library
-        "notes": [{"about": n["object_id"] or "general tip", "topic": n["topic"], "text": n["text"]}
-                  for n in state.get("notes", [])],
-    }
-    messages = [
-        SystemMessage("You are a friendly observing guide. Write a concise observing plan "
-                      "using ONLY the data provided. Order targets by the best time to view them, "
-                      "say where to look (direction and altitude), and mention moon or cloud issues. "
-                      "If the night was moved because of clouds, say so first. "
-                      "If weather is null, say the forecast was unavailable. "
-                      "If poor_night_because_of_smoke is true, start by saying plainly that "
-                      "tonight is a poor night for stargazing because of heavy smoke or smog, "
-                      "that only the brightest targets are worth trying, and that a clearer night "
-                      "will be much better. If haze.measured is true, say the smoke level comes "
-                      "from a live air-quality station (haze.live.station). "
-                      "Check the haze rating: if it is hazy, very hazy or smoky, warn about "
-                      "smoke or haze early on, say faint galaxies and nebulae will be hard, and "
-                      "favor bright star clusters high in the sky. If a target has "
-                      "too_faint_tonight true, say the haze or light pollution makes it too faint "
-                      "to see tonight. "
-                      "Check sky_darkness (Bortle scale, 1 = pristine, 9 = inner city): if bortle "
-                      "is 6 or more, mention the light pollution and that faint galaxies and nebulae "
-                      "need a darker site outside town; if sky_darkness is null, don't mention it. "
-                      "If asked_object_not_in_catalog is set, say first that this object isn't "
-                      "in the catalog yet, then give a plan for the targets listed. "
-                      "Otherwise, if user_asked_about is set, focus on that object; if targets "
-                      "is empty, explain it isn't well placed that night. "
-                      "Use `notes` (from a reference library) to say how to find each target and "
-                      "what it will look like with the user's equipment, and include a short tip "
-                      "for tonight's conditions if one fits. Only state facts that appear in the "
-                      "data or the notes; don't add others from memory."),
-        HumanMessage(json.dumps(facts, indent=2)),
-    ]
+COMPASS_WORDS = {"N": "north", "NE": "north-east", "E": "east", "SE": "south-east",
+                 "S": "south", "SW": "south-west", "W": "west", "NW": "north-west"}
 
-    # Stream the answer: each piece of text is sent out as soon as the AI writes
-    # it (the website shows it live), and we also collect it for the final plan.
-    # When nobody is listening for these pieces, `send` simply does nothing.
-    send = get_stream_writer()
-    parts = []
-    for chunk in get_llm().stream(messages):
-        text = _chunk_text(chunk)
-        if text:
-            parts.append(text)
-            send({"plan_chunk": text})
-    return {"plan": "".join(parts)}
+
+def facts_text(state: PlannerState) -> str:
+    """Everything that is a fact (times, directions, Moon, smog), written by code.
+
+    Small AI models get numbers wrong, so they never write these.
+    """
+    from .tonight import _looks  # here, because tonight.py imports this file
+
+    lines, sky = [], state["sky"]
+    if state.get("target_not_found"):
+        lines.append(f"**{state['target_not_found']}** isn't in the catalog yet, so here are the best targets instead.")
+    if state.get("nights_tried", 1) > 1:
+        lines.append(f"Earlier nights look cloudy, so this plan is for **{state['night']}**.")
+    haze, dark = state.get("haze") or {}, state.get("sky_darkness") or {}
+    if haze.get("rating") in ("very hazy", "smoky"):
+        lines.append("Tonight is a **poor night** because of heavy smog. Only bright things are worth trying.")
+    elif haze.get("rating") == "hazy":
+        lines.append("There's some haze, so stick to bright things.")
+    if state.get("cloud_cover") is None:
+        lines.append("The cloud forecast isn't available, so check the sky before you go.")
+    if dark.get("bortle", 0) >= 6:
+        lines.append("Town lights hide the faintest things here.")
+    moon = sky.get("moon")
+    if moon and moon.get("up"):
+        lines.append(f"**Moon:** {round(moon['illumination'] * 100)}% lit, {moon['up']}.")
+    if sky.get("dark_window"):
+        lines.append(f"**Dark hours:** {sky['dark_window'][0]} to {sky['dark_window'][1]}.")
+    else:
+        lines.append("It doesn't get dark enough that night.")
+    text = "\n\n".join(lines) + "\n\n### What to look at\n\n"
+    targets = sorted(state["targets"], key=lambda t: (t["peak_time"] < "12:00", t["peak_time"]))
+    for t in targets:
+        where = ("almost straight up" if t["peak_altitude_deg"] >= 75 else
+                 f"face {COMPASS_WORDS[t['direction_at_peak']]}, about "
+                 f"{max(1, round(t['peak_altitude_deg'] / 10))} fists above the horizon")
+        text += (f"- **{t['name']}** at {t['peak_time']}: {where}. "
+                 + ("Too faint to see tonight because of haze or city lights.\n" if t.get("too_faint_tonight")
+                    else _looks(t["id"], t["kind"], t["magnitude"], state["equipment"]) + "\n"))
+    return text + ("" if targets else "Nothing is well placed and bright enough that night.\n")
+
+
+# The AI may only talk about how to look. Sentences with numbers, times or Moon claims are dropped.
+_UNSAFE = re.compile(r"\d|\bmoon|\brises?\b|\bsets?\b|o'clock|midnight|degrees?|clouds?|percent"
+                     r"|\b(north|south|east|west)|\b(start|begin) with\b|\bfirst\b|high in the sky|pick a night|choose a time", re.I)
+
+
+def write_plan(state: PlannerState) -> dict:
+    send = get_stream_writer()  # the website shows each piece as soon as it's sent
+    facts = facts_text(state)
+    send({"plan_chunk": facts})
+    plan = [facts]
+    if not any(not t.get("too_faint_tonight") for t in state["targets"]):
+        return {"plan": facts}
+
+    def emit(piece: str) -> None:
+        plan.append(piece)
+        send({"plan_chunk": piece})
+
+    # Short notes keep the prompt well inside the small model's memory, so it's quick
+    notes = [f"- {n['object_id'] or 'General tip'}: {n['text'][:260]}" for n in state.get("notes", [])][:6]
+    names = ", ".join(f"{t['name']} ({t['id']})" for t in state["targets"][:4])
+    messages = [
+        SystemMessage("You help beginners look at the night sky. Write 4 short, friendly sentences of advice on "
+                      "how to find and enjoy the targets, using only the notes. Plain words, no lists, no headings. "
+                      "Don't mention numbers, times, dates, the Moon, weather or where things are in the sky tonight."),
+        HumanMessage(f"Targets: {names}\nUsing: {EQUIPMENT_WORDS[state['equipment']]}\nNotes:\n"
+                     + ("\n".join(notes) or "- (none: give general advice about letting your eyes adjust)")),
+    ]
+    try:
+        started, buffer = False, ""
+        for chunk in get_llm(max_words=110).stream(messages):
+            buffer += _chunk_text(chunk)
+            *done, buffer = re.split(r"(?<=[.!?])\s+", buffer)
+            for sentence in done:
+                if not _UNSAFE.search(sentence):
+                    emit(("" if started else "\n### Tips from the AI guide\n\n") + sentence.strip() + " ")
+                    started = True
+        if buffer.strip().endswith((".", "!", "?")) and not _UNSAFE.search(buffer):
+            emit(("" if started else "\n### Tips from the AI guide\n\n") + buffer.strip())
+    except Exception as exc:  # Ollama isn't running, the model isn't downloaded, a bad key...
+        print("AI tips skipped:", type(exc).__name__, str(exc)[:200])
+        emit("\n*The AI guide isn't available right now, so this plan has no extra tips.*")
+    return {"plan": "".join(plan)}
 
 
 def _chunk_text(chunk) -> str:

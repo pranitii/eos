@@ -248,7 +248,7 @@ const SCREENS = {
       <div class="strip">${strip}</div>
       </div><aside class="side"><div class="label">Best for ${GEAR[saved.gear]}</div>
       ${list ? `<div class="card">${list}</div>` : `<div class="notice">${n.verdict === "stay" ? "Nothing worth going out for this night." : "Nothing bright enough for your equipment this night."}</div>`}
-      <p class="small">Want a longer, written guide? <a href="/planner">Open the AI planner</a> (takes a few minutes).</p></aside>
+      <p class="small">Want a longer, written guide? <a href="/planner">Open the AI planner</a> (adds tips from an AI).</p></aside>
       ${n.targets[target] ? `<section class="inline-find" aria-label="How to find ${n.targets[target].name}">${findCard(n, n.targets[target], "h2")}</section>` : ""}</div>${nav("tonight")}`;
   },
 

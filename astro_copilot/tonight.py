@@ -18,7 +18,7 @@ from skyfield.magnitudelib import planetary_magnitude
 from .catalog import CATALOG, SHOWPIECES, needed_limit
 from .darkness import sky_darkness
 from .graph import DIFFUSE_KINDS, faintest_visible
-from .visibility import DARK_SUN_ALT, MIN_ALT, _ephemeris
+from .visibility import DARK_SUN_ALT, EPHEMERIS_NAME, MIN_ALT, PLANETS, _ephemeris
 from .weather import (AIR_QUALITY_URL, FORECAST_URL, _night_average, combine_haze, haze_rating,
                       live_air_quality, timezone_at)
 
@@ -31,12 +31,6 @@ CACHE_SECONDS = 600
 
 DIRECTIONS = ["North", "North-east", "East", "South-east",
               "South", "South-west", "West", "North-west"]
-PLANETS = [("moon", "Moon", "moon", -12.0), ("venus", "Venus", "planet", -4.0),
-           ("mars", "Mars", "planet", 1.0), ("jupiter", "Jupiter", "planet", -2.3),
-           ("saturn", "Saturn", "planet", 0.8)]
-EPHEMERIS_NAME = {"mars": "mars", "jupiter": "jupiter barycenter",
-                  "saturn": "saturn barycenter", "venus": "venus", "moon": "moon"}
-
 # What each thing looks like: (your eyes, binoculars, a small telescope)
 LOOKS = {
     "moon": ("Dark patches, the 'seas'.", "Craters along the line between light and dark.",
