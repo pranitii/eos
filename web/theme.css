@@ -97,6 +97,7 @@ body { background: transparent; }
   .welcome { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(260px, 1fr); column-gap: clamp(40px, 7vw, 120px); align-content: center; min-height: calc(100vh - 80px); padding-top: 0; }
   .welcome > * { grid-column: 1; } .welcome h1 { font-size: clamp(4rem, 7.5vw, 7rem); }
   .welcome > .muted:not(:first-child) { font-size: 1.25rem; max-width: 34em; }
+  .welcome > .start-choices { grid-column: 2; grid-row: 1 / span 3; align-self: center; text-align: center; }
   .welcome > .btn { grid-column: 2; } .welcome > .btn:not(.ghost) { grid-row: 2; align-self: end; } .welcome > .btn.ghost { grid-row: 3; align-self: start; }
   .sheet { bottom: auto; top: 50%; transform: translateY(-50%); border-radius: 22px; max-width: 620px; }
   #toast { bottom: 32px; }

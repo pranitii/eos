@@ -52,7 +52,17 @@ function clearBrowser() {
 }
 
 // ---------- Screens ----------
-SCREENS.account = () => `${backBtn(saved.places.length ? "settings" : "welcome")}
+let askFirst = false; // true = this sign-in was opened from the first screen
+let skipped = false;  // "Continue without signing in" counts until the tab is closed
+try { skipped = sessionStorage.getItem("eos-skip") === "1"; } catch { /* storage blocked: ask each time */ }
+const startScreen = () => saved.places.length ? "tonight" : "welcome";
+SCREENS.start = () => `<div class="welcome"><p class="muted">Eos</p><h1>Is tonight worth going out?</h1>
+  <p class="muted">Sign in to keep your places and settings in your account.</p>
+  <div class="start-choices"><button class="btn" data-do="account" data-v="signup">Create an account</button>
+  <button class="btn ghost" data-do="account" data-v="signin">I already have an account</button>
+  ${googleReady ? `<a class="btn ghost" href="/api/account/google/start">Continue with Google</a>` : ""}
+  <button class="link" data-do="skip-signin">Continue without signing in</button></div></div>`;
+SCREENS.account = () => `${backBtn(askFirst ? "start" : saved.places.length ? "settings" : "welcome")}
   <h1>${accountMode === "signin" ? "Sign in" : "Create an account"}</h1>
   <p class="muted">Optional. It keeps your places and settings in your account.</p>
   ${googleReady ? `<a class="btn ghost" href="/api/account/google/start">Sign in with Google</a><p class="muted center">or use a username</p>` : ""}
@@ -92,14 +102,20 @@ SCREENS.welcome = () => plainWelcome().replace(/<\/div>$/, `<button class="btn g
 
 // ---------- Buttons and forms ----------
 Object.assign(DO, {
-  account(mode) { accountMode = mode; go("account"); },
+  account(mode) { accountMode = mode; askFirst = screen === "start"; go("account"); },
+  "skip-signin"() {
+    skipped = true;
+    try { sessionStorage.setItem("eos-skip", "1"); } catch { /* storage blocked */ }
+    askFirst = false;
+    go(startScreen());
+  },
   "account-mode"() { accountMode = accountMode === "signin" ? "signup" : "signin"; render(); $("username").focus(); },
   "ask-delete"() { deleting = true; renderInPlace(); $("delete-password").focus(); },
   async signout() {
     if (syncTimer || syncProblem) if (!(await sync()) && !confirm("Your latest changes couldn't be saved to your account. Sign out and lose them?")) return;
     try { await api("signout", "POST"); } catch { return toast("Couldn't sign out. Check your connection and try again."); }
     clearBrowser(); // so the next person on this computer doesn't see your places
-    go("welcome");
+    go("start");
     toast("You're signed out.");
   },
   async notify(v) {
@@ -132,7 +148,7 @@ document.addEventListener("submit", async (e) => {
     if (e.target.id === "delete-form") {
       await api("delete", "POST", { password: $("delete-password").value });
       clearBrowser();
-      go("welcome");
+      go("start");
       toast("Your account is deleted.");
       return;
     }
@@ -203,6 +219,7 @@ setInterval(hourly, 36e5);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - loadedAt > 35e5) hourly(); });
 
 (async () => {
+  const openedOn = screen;
   const back = new URLSearchParams(location.search).get("google"); // just back from Google?
   if (back) history.replaceState(null, "", "/");
   try {
@@ -217,6 +234,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && Da
       toast(`Signed in as ${user}.`);
     } else if (back) {
       accountMode = "signin";
+      askFirst = !skipped;
       go("account");
       $("account-error").textContent = { cancelled: "Google sign-in was cancelled.", off: "Google sign-in isn't set up on this Eos." }[back] || "Google sign-in didn't work. Please try again.";
     } else if (user) {
@@ -224,6 +242,8 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden && Da
       if (screen === "welcome" && saved.places.length) go("tonight");
       else if (screen === "tonight") load();
       else render();
+    } else if (!skipped && screen === openedOn) { // signed out: ask first, unless they've already tapped something
+      go("start");
     }
   } catch { /* not reachable: carry on without the account */ }
   // These were first drawn before this file had added its parts to them
